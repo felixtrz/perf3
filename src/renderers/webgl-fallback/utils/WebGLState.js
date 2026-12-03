@@ -94,6 +94,14 @@ class WebGLState {
 		this.currentBoundTextures = {};
 		this.currentBoundBufferBases = {};
 
+		/**
+		 * The bound buffer of each target and index (IWSDK perf: no string key per call).
+		 *
+		 * @private
+		 * @type {Object<number,Array<WebGLBuffer>>}
+		 */
+		this._boundBufferBases = {};
+
 		this._init();
 
 	}
@@ -1324,6 +1332,23 @@ class WebGLState {
 
 		const { gl } = this;
 
+		if ( this.backend.renderer.iwsdkPerf.renderObject !== false ) {
+
+			const bases = this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
+
+			if ( bases[ index ] !== buffer ) {
+
+				gl.bindBufferBase( target, index, buffer );
+				bases[ index ] = buffer;
+
+				return true;
+
+			}
+
+			return false;
+
+		}
+
 		const key = `${target}-${index}`;
 
 		if ( this.currentBoundBufferBases[ key ] !== buffer ) {
@@ -1511,6 +1536,7 @@ class WebGLState {
 		this.currentTextureSlot = null;
 		this.currentBoundTextures = {};
 		this.currentBoundBufferBases = {};
+		this._boundBufferBases = {};
 
 		this.currentScissor.set( 0, 0, gl.canvas.width, gl.canvas.height );
 		this.currentViewport.set( 0, 0, gl.canvas.width, gl.canvas.height );

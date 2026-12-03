@@ -2147,6 +2147,8 @@ class WebGLBackend extends Backend {
 
 		this.delete( uniformBuffer );
 
+		uniformBuffer._backendData = null;
+
 	}
 
 	/**
@@ -2675,11 +2677,25 @@ class WebGLBackend extends Backend {
 		let uniformBuffers = 0;
 		let textures = 0;
 
+		const cacheBindingData = this.renderer.iwsdkPerf.renderObject !== false;
+
 		for ( const bindGroup of bindings ) {
 
 			for ( const binding of bindGroup.bindings ) {
 
-				const bindingData = this.get( binding );
+				let bindingData;
+
+				if ( cacheBindingData ) {
+
+					bindingData = binding._backendData;
+
+					if ( bindingData === null ) bindingData = binding._backendData = this.get( binding );
+
+				} else {
+
+					bindingData = this.get( binding );
+
+				}
 
 				if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
 

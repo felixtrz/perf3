@@ -82,6 +82,115 @@ class RenderObjects {
 		 */
 		this._renderObjects = new Set();
 
+		/**
+		 * The render objects of each 3D object (IWSDK perf): one lookup per draw instead of a chain of
+		 * WeakMap lookups.
+		 *
+		 * @private
+		 * @type {WeakMap<Object3D,Array<RenderObject>>}
+		 */
+		this._objectRenderObjects = new WeakMap();
+
+	}
+
+	/**
+	 * Fast-path `get()` (IWSDK perf): same semantics, one lookup by 3D object, then a scan of its render objects.
+	 *
+	 * @private
+	 * @param {Object3D} object - The 3D object.
+	 * @param {Material} material - The 3D object's material.
+	 * @param {Scene} scene - The scene the 3D object belongs to.
+	 * @param {Camera} camera - The camera the 3D object should be rendered with.
+	 * @param {LightsNode} lightsNode - The lights node.
+	 * @param {RenderContext} renderContext - The render context.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @param {string} [passId] - An optional ID for identifying the pass.
+	 * @return {RenderObject} The render object.
+	 */
+	_fastGet( object, material, scene, camera, lightsNode, renderContext, clippingContext, passId ) {
+
+		const chainMap = this.getChainMap( passId );
+
+		const sourceMaterial = this.renderer._currentSourceMaterial;
+		const sourceMaterialVersion = sourceMaterial !== null ? sourceMaterial.version : 0;
+
+		let renderObject;
+
+		const renderObjects = this._objectRenderObjects.get( object );
+
+		if ( renderObjects !== undefined ) {
+
+			for ( let i = 0, l = renderObjects.length; i < l; i ++ ) {
+
+				const candidate = renderObjects[ i ];
+
+				if ( candidate.material === material && candidate.context === renderContext && candidate.lightsNode === lightsNode &&
+					candidate._sourceMaterial === sourceMaterial && candidate._chainMap === chainMap ) {
+
+					renderObject = candidate;
+					break;
+
+				}
+
+			}
+
+		}
+
+		if ( renderObject === undefined ) {
+
+			renderObject = this.createRenderObject( this.nodes, this.geometries, this.renderer, object, material, scene, camera, lightsNode, renderContext, clippingContext, passId );
+
+			chainMap.set( renderObject.getChainArray(), renderObject );
+
+		} else {
+
+			let force = false;
+
+			// update references
+
+			renderObject.camera = camera;
+
+			// clipping and geometry updates
+
+			renderObject.updateClipping( clippingContext );
+
+			if ( renderObject.needsGeometryUpdate ) {
+
+				renderObject.setGeometry( object.geometry );
+
+				// structural change, force into rebuild
+
+				if ( renderObject.initialGeometryCacheKey !== renderObject.getGeometryCacheKey() ) {
+
+					force = true;
+
+				}
+
+			}
+
+			// check if a new render object (rebuild) is required
+
+			if ( renderObject.version !== material.version || renderObject.sourceMaterialVersion !== sourceMaterialVersion || renderObject._fastNeedsUpdate() || force ) {
+
+				if ( renderObject.initialCacheKey !== renderObject.getCacheKey() ) {
+
+					renderObject.dispose();
+
+					renderObject = this._fastGet( object, material, scene, camera, lightsNode, renderContext, clippingContext, passId );
+
+				} else {
+
+					renderObject.version = material.version;
+					renderObject.sourceMaterialVersion = sourceMaterialVersion;
+
+				}
+
+			}
+
+		}
+
+		return renderObject;
+
 	}
 
 	/**
@@ -98,6 +207,8 @@ class RenderObjects {
 	 * @return {RenderObject} The render object.
 	 */
 	get( object, material, scene, camera, lightsNode, renderContext, clippingContext, passId ) {
+
+		if ( this.renderer.iwsdkPerf.renderObject !== false ) return this._fastGet( object, material, scene, camera, lightsNode, renderContext, clippingContext, passId );
 
 		const chainMap = this.getChainMap( passId );
 
@@ -214,6 +325,8 @@ class RenderObjects {
 
 		this._chainMaps = {};
 
+		this._objectRenderObjects = new WeakMap();
+
 	}
 
 	/**
@@ -249,9 +362,33 @@ class RenderObjects {
 
 			this._renderObjects.delete( renderObject );
 
+			const renderObjects = this._objectRenderObjects.get( object );
+
+			if ( renderObjects !== undefined ) {
+
+				const index = renderObjects.indexOf( renderObject );
+
+				if ( index !== - 1 ) renderObjects.splice( index, 1 );
+
+			}
+
 		};
 
 		this._renderObjects.add( renderObject );
+
+		renderObject._chainMap = chainMap;
+
+		const renderObjects = this._objectRenderObjects.get( object );
+
+		if ( renderObjects === undefined ) {
+
+			this._objectRenderObjects.set( object, [ renderObject ] );
+
+		} else {
+
+			renderObjects.push( renderObject );
+
+		}
 
 		return renderObject;
 

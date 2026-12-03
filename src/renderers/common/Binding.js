@@ -31,6 +31,26 @@ class Binding {
 		 */
 		this.visibility = 0;
 
+		/**
+		 * The backend data of this binding, cached by the WebGL backend's draw path (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._backendData = null;
+
+		/**
+		 * The update-version data of this binding's group and the group node it belongs to (IWSDK perf:
+		 * `NodeManager.updateGroup()` reads it without a ChainMap lookup).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._groupData = null;
+		this._groupDataNode = null;
+
 	}
 
 	/**
@@ -51,7 +71,15 @@ class Binding {
 	 */
 	clone() {
 
-		return Object.assign( new this.constructor(), this );
+		const binding = Object.assign( new this.constructor(), this );
+
+		// the per-binding caches (IWSDK perf) belong to this binding, not to its clones
+
+		binding._backendData = null;
+		binding._groupData = null;
+		binding._groupDataNode = null;
+
+		return binding;
 
 	}
 

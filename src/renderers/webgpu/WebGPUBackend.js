@@ -1252,6 +1252,16 @@ class WebGPUBackend extends Backend {
 
 		this._resetRenderContextData( renderContextData );
 
+		// render context state of the pipelines drawn in this pass (IWSDK perf: needsRenderUpdate() reads it)
+
+		const utils = this.utils;
+
+		renderContextData.pipelineSampleCount = utils.getSampleCountRenderContext( renderContext );
+		renderContextData.pipelineColorSpace = utils.getCurrentColorSpace( renderContext );
+		renderContextData.pipelineColorFormat = utils.getCurrentColorFormat( renderContext );
+		renderContextData.pipelineDepthStencilFormat = utils.getCurrentDepthStencilFormat( renderContext );
+		renderContextData.pipelineStateValid = this.renderer.iwsdkPerf.renderObject !== false;
+
 	}
 
 	/**
@@ -1698,6 +1708,7 @@ class WebGPUBackend extends Backend {
 
 		renderContextData.currentPass = null;
 		renderContextData.encoder = null;
+		renderContextData.pipelineStateValid = false;
 
 		//
 
@@ -2172,6 +2183,7 @@ class WebGPUBackend extends Backend {
 		// bind groups
 
 		const currentBindingGroups = currentSets.bindingGroups;
+		const cacheBindGroupData = this.renderer.iwsdkPerf.renderObject !== false;
 
 		for ( let i = 0, l = bindings.length; i < l; i ++ ) {
 
@@ -2182,7 +2194,22 @@ class WebGPUBackend extends Backend {
 			// compare native bind groups
 
 			const bindGroup = bindings[ i ];
-			const bindGroupGPU = this.get( bindGroup ).group;
+
+			let bindGroupData;
+
+			if ( cacheBindGroupData ) {
+
+				bindGroupData = bindGroup._backendData;
+
+				if ( bindGroupData === null ) bindGroupData = bindGroup._backendData = this.get( bindGroup );
+
+			} else {
+
+				bindGroupData = this.get( bindGroup );
+
+			}
+
+			const bindGroupGPU = bindGroupData.group;
 
 			if ( currentBindingGroups[ i ] !== bindGroupGPU ) {
 
@@ -2355,7 +2382,7 @@ class WebGPUBackend extends Backend {
 	draw( renderObject, info ) {
 
 		const { object, context, pipeline } = renderObject;
-		const renderContextData = this.get( context );
+		const renderContextData = this.renderer.iwsdkPerf.renderObject !== false ? this._getRenderObjectContextData( renderObject ) : this.get( context );
 		const pipelineData = this.get( pipeline );
 		const pipelineGPU = pipelineData.pipeline;
 
@@ -2523,16 +2550,48 @@ class WebGPUBackend extends Backend {
 	 */
 	needsRenderUpdate( renderObject ) {
 
-		const data = this.get( renderObject );
+		const fast = this.renderer.iwsdkPerf.renderObject !== false;
+
+		let data;
+
+		if ( fast ) {
+
+			data = renderObject._backendData;
+
+			if ( data === null ) data = renderObject._backendData = this.get( renderObject );
+
+		} else {
+
+			data = this.get( renderObject );
+
+		}
 
 		const { object, material, geometry } = renderObject;
 
 		const utils = this.utils;
 
-		const sampleCount = utils.getSampleCountRenderContext( renderObject.context );
-		const colorSpace = utils.getCurrentColorSpace( renderObject.context );
-		const colorFormat = utils.getCurrentColorFormat( renderObject.context );
-		const depthStencilFormat = utils.getCurrentDepthStencilFormat( renderObject.context );
+		// the render context state is taken once per pass by beginRender()
+
+		const contextData = fast ? this._getRenderObjectContextData( renderObject ) : null;
+
+		let sampleCount, colorSpace, colorFormat, depthStencilFormat;
+
+		if ( contextData !== null && contextData.pipelineStateValid === true ) {
+
+			sampleCount = contextData.pipelineSampleCount;
+			colorSpace = contextData.pipelineColorSpace;
+			colorFormat = contextData.pipelineColorFormat;
+			depthStencilFormat = contextData.pipelineDepthStencilFormat;
+
+		} else {
+
+			sampleCount = utils.getSampleCountRenderContext( renderObject.context );
+			colorSpace = utils.getCurrentColorSpace( renderObject.context );
+			colorFormat = utils.getCurrentColorFormat( renderObject.context );
+			depthStencilFormat = utils.getCurrentDepthStencilFormat( renderObject.context );
+
+		}
+
 		const primitiveTopology = utils.getPrimitiveTopology( object, material );
 		const stripIndexFormat = utils.getStripIndexFormat( object, geometry );
 		const frontFaceCW = ( object.isMesh && object.matrixWorld.determinantAffine() < 0 );
@@ -2583,6 +2642,23 @@ class WebGPUBackend extends Backend {
 		}
 
 		return needsUpdate;
+
+	}
+
+	/**
+	 * Returns the backend data of a render object's render context, cached on the render object (IWSDK perf).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Object} The render context data.
+	 */
+	_getRenderObjectContextData( renderObject ) {
+
+		let data = renderObject._backendContextData;
+
+		if ( data === null ) data = renderObject._backendContextData = this.get( renderObject.context );
+
+		return data;
 
 	}
 

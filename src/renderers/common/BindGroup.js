@@ -32,6 +32,15 @@ class BindGroup {
 		this.bindings = bindings;
 
 		/**
+		 * The backend data of this bind group, cached by the WebGPU backend's draw path (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._backendData = null;
+
+		/**
 		 * The group's ID.
 		 *
 		 * @type {number}

@@ -167,7 +167,7 @@ class Pipelines extends DataMap {
 
 		const { backend } = this;
 
-		const data = this.get( renderObject );
+		const data = this._getRenderObjectData( renderObject );
 
 		if ( this._needsRenderUpdate( renderObject ) ) {
 
@@ -264,7 +264,7 @@ class Pipelines extends DataMap {
 	 */
 	isReady( renderObject ) {
 
-		const data = this.get( renderObject );
+		const data = this._getRenderObjectData( renderObject );
 		const pipeline = data.pipeline;
 
 		if ( pipeline === undefined ) return false;
@@ -282,6 +282,8 @@ class Pipelines extends DataMap {
 	 * @return {?Object} The deleted dictionary.
 	 */
 	delete( object ) {
+
+		if ( object.isRenderObject === true ) object._pipelinesData = null;
 
 		const pipeline = this.get( object ).pipeline;
 
@@ -503,9 +505,28 @@ class Pipelines extends DataMap {
 	 */
 	_needsRenderUpdate( renderObject ) {
 
-		const data = this.get( renderObject );
+		const data = this._getRenderObjectData( renderObject );
 
 		return data.pipeline === undefined || this.backend.needsRenderUpdate( renderObject );
+
+	}
+
+	/**
+	 * Returns the data of a render object, cached on the render object (IWSDK perf).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Object} The data.
+	 */
+	_getRenderObjectData( renderObject ) {
+
+		if ( renderObject.renderer.iwsdkPerf.renderObject === false ) return this.get( renderObject );
+
+		let data = renderObject._pipelinesData;
+
+		if ( data === null ) data = renderObject._pipelinesData = this.get( renderObject );
+
+		return data;
 
 	}
 

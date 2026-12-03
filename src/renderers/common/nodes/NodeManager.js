@@ -103,6 +103,14 @@ class NodeManager extends DataMap {
 		 */
 		this.cacheLib = {};
 
+		/**
+		 * Memo of the last `getCacheKey()` call (IWSDK perf).
+		 *
+		 * @private
+		 * @type {Object}
+		 */
+		this._cacheKeyMemo = { scene: null, lightsNode: null, callId: - 1, cacheKey: 0 };
+
 	}
 
 	/**
@@ -121,14 +129,23 @@ class NodeManager extends DataMap {
 
 		// check for update
 
-		_chainKeys[ 0 ] = groupNode;
-		_chainKeys[ 1 ] = nodeUniformsGroup;
+		let groupData = nodeUniformsGroup._groupDataNode === groupNode && this.renderer.iwsdkPerf.renderObject !== false ? nodeUniformsGroup._groupData : null;
 
-		let groupData = this.groupsData.get( _chainKeys );
-		if ( groupData === undefined ) this.groupsData.set( _chainKeys, groupData = {} );
+		if ( groupData === null || groupData === undefined ) {
 
-		_chainKeys[ 0 ] = null;
-		_chainKeys[ 1 ] = null;
+			_chainKeys[ 0 ] = groupNode;
+			_chainKeys[ 1 ] = nodeUniformsGroup;
+
+			groupData = this.groupsData.get( _chainKeys );
+			if ( groupData === undefined ) this.groupsData.set( _chainKeys, groupData = {} );
+
+			_chainKeys[ 0 ] = null;
+			_chainKeys[ 1 ] = null;
+
+			nodeUniformsGroup._groupData = groupData;
+			nodeUniformsGroup._groupDataNode = groupNode;
+
+		}
 
 		if ( groupData.version !== groupNode.version ) {
 
@@ -687,6 +704,35 @@ class NodeManager extends DataMap {
 	 * @return {number} The cache key.
 	 */
 	getCacheKey( scene, lightsNode ) {
+
+		const memo = this._cacheKeyMemo;
+
+		if ( memo.scene === scene && memo.lightsNode === lightsNode && memo.callId === this.renderer.info.calls && this.renderer.iwsdkPerf.renderObject !== false ) {
+
+			return memo.cacheKey;
+
+		}
+
+		const cacheKey = this._getCacheKey( scene, lightsNode );
+
+		memo.scene = scene;
+		memo.lightsNode = lightsNode;
+		memo.callId = this.renderer.info.calls;
+		memo.cacheKey = cacheKey;
+
+		return cacheKey;
+
+	}
+
+	/**
+	 * Three's original `getCacheKey()`.
+	 *
+	 * @private
+	 * @param {Scene} scene - The scene.
+	 * @param {LightsNode} lightsNode - The current lights node.
+	 * @return {number} The cache key.
+	 */
+	_getCacheKey( scene, lightsNode ) {
 
 		_chainKeys[ 0 ] = scene;
 		_chainKeys[ 1 ] = lightsNode;

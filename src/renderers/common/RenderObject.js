@@ -356,6 +356,44 @@ class RenderObject {
 		this._observerData = null;
 
 		/**
+		 * The chain map (pass) this render object is registered in (IWSDK perf: the render object lookup scans the
+		 * render objects of a 3D object instead of walking the chain map).
+		 *
+		 * @private
+		 * @type {?ChainMap}
+		 * @default null
+		 */
+		this._chainMap = null;
+
+		/**
+		 * Cached `Pipelines` data of this render object (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._pipelinesData = null;
+
+		/**
+		 * Cached backend data of this render object and of its render context (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._backendData = null;
+		this._backendContextData = null;
+
+		/**
+		 * The inputs of the last dynamic cache key and whether that key differed from the initial one
+		 * (IWSDK perf): `needsUpdate` hashes only when an input changed.
+		 *
+		 * @private
+		 * @type {Array}
+		 */
+		this._dynamicKeyInputs = [ null, null, null, null, null, null, false ];
+
+		/**
 		 * This flag can be used for type testing.
 		 *
 		 * @type {boolean}
@@ -659,6 +697,18 @@ class RenderObject {
 		this.attributesId = attributesId;
 		this.vertexBuffers = Array.from( vertexBuffers.values() );
 
+		// IWSDK perf: flat views of attributesId and of the object attribute nodes for needsGeometryUpdate
+
+		this._attributeNames = Object.keys( attributesId );
+		this._attributeIds = this._attributeNames.map( ( name ) => attributesId[ name ] );
+		this._objectAttributeNodes = [];
+
+		for ( const nodeAttribute of nodeAttributes ) {
+
+			if ( nodeAttribute.node && nodeAttribute.node.attribute ) this._objectAttributeNodes.push( nodeAttribute.node );
+
+		}
+
 		return attributes;
 
 	}
@@ -946,6 +996,8 @@ class RenderObject {
 	 */
 	get needsGeometryUpdate() {
 
+		if ( this.renderer.iwsdkPerf.renderObject !== false ) return this._fastNeedsGeometryUpdate();
+
 		if ( this.geometry.id !== this.object.geometry.id ) return true;
 
 		if ( this.attributes !== null ) {
@@ -1003,9 +1055,87 @@ class RenderObject {
 	 * @type {boolean}
 	 * @readonly
 	 */
+	/**
+	 * Fast-path `needsGeometryUpdate` (IWSDK perf): the same checks on flat arrays.
+	 *
+	 * @private
+	 * @return {boolean} Whether the geometry needs an update.
+	 */
+	_fastNeedsGeometryUpdate() {
+
+		if ( this.geometry.id !== this.object.geometry.id ) return true;
+
+		if ( this.attributes !== null ) {
+
+			const names = this._attributeNames;
+			const ids = this._attributeIds;
+			const geometryAttributes = this.geometry.attributes;
+
+			for ( let i = 0, l = names.length; i < l; i ++ ) {
+
+				const attribute = geometryAttributes[ names[ i ] ];
+
+				if ( attribute === undefined ) return true;
+
+				const id = attribute.isInterleavedBufferAttribute ? attribute.data.uuid : attribute.id;
+
+				if ( ids[ i ] !== id ) return true;
+
+			}
+
+			const nodes = this._objectAttributeNodes;
+
+			for ( let i = 0, l = nodes.length; i < l; i ++ ) {
+
+				const attribute = nodes[ i ].getObjectAttribute( this.object );
+
+				if ( attribute && this.attributes.includes( attribute ) === false ) return true;
+
+			}
+
+		}
+
+		return false;
+
+	}
+
 	get needsUpdate() {
 
 		return /*this.object.static !== true &&*/ ( this.initialNodesCacheKey !== this.getDynamicCacheKey() || this.clippingNeedsUpdate );
+
+	}
+
+	/**
+	 * Fast-path `needsUpdate` (IWSDK perf): the dynamic cache key is hashed only when one of its inputs
+	 * (see `getDynamicCacheKey()`) changed since the last check.
+	 *
+	 * @private
+	 * @return {boolean} Whether the render object needs an update.
+	 */
+	_fastNeedsUpdate() {
+
+		const environmentKey = this.material.isShadowPassMaterial !== true ? this._nodes.getCacheKey( this.scene, this.lightsNode ) : 0;
+		const cameraCount = this.camera.isArrayCamera ? this.camera.cameras.length : 0;
+		const receiveShadow = this.object.receiveShadow ? 1 : 0;
+		const contextNode = this.renderer.contextNode;
+		const multiview = this.context.multiview === true ? 1 : 0;
+
+		const inputs = this._dynamicKeyInputs;
+
+		if ( inputs[ 0 ] !== environmentKey || inputs[ 1 ] !== cameraCount || inputs[ 2 ] !== receiveShadow ||
+			inputs[ 3 ] !== contextNode.id || inputs[ 4 ] !== contextNode.version || inputs[ 5 ] !== multiview ) {
+
+			inputs[ 0 ] = environmentKey;
+			inputs[ 1 ] = cameraCount;
+			inputs[ 2 ] = receiveShadow;
+			inputs[ 3 ] = contextNode.id;
+			inputs[ 4 ] = contextNode.version;
+			inputs[ 5 ] = multiview;
+			inputs[ 6 ] = this.initialNodesCacheKey !== this.getDynamicCacheKey();
+
+		}
+
+		return inputs[ 6 ] || this.clippingNeedsUpdate;
 
 	}
 

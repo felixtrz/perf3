@@ -178,7 +178,10 @@ class NodeManager extends DataMap {
 		nodeBuilder.fogNode = this.getFogNode( renderObject.scene );
 		nodeBuilder.clippingContext = renderObject.clippingContext;
 
-		if ( this.renderer.getOutputRenderTarget() ? this.renderer.getOutputRenderTarget().multiview : false ) {
+		// Only passes into a multiview target compile multiview programs. Off-screen passes made while the XR
+		// output is multiview (shadow maps, PMREM, layer targets) stay single-view.
+
+		if ( renderObject.context.multiview === true ) {
 
 			nodeBuilder.enableMultiview();
 
@@ -694,7 +697,6 @@ class NodeManager extends DataMap {
 
 		if ( cacheKeyData.callId !== callId ) {
 
-			_cacheKeyValues.push( this.renderer.getOutputRenderTarget() && this.renderer.getOutputRenderTarget().multiview ? 1 : 0 );
 			_cacheKeyValues.push( this.renderer.lighting.enabled ? 1 : 0 );
 
 			if ( this.renderer.lighting.enabled ) {
@@ -1017,7 +1019,10 @@ class NodeManager extends DataMap {
 
 		const renderer = this.renderer;
 
-		return renderer.toneMapping + ',' + renderer.currentColorSpace + ',' + renderer.xr.isPresenting;
+		const outputRenderTarget = renderer.getOutputRenderTarget();
+		const multiview = outputRenderTarget !== null && outputRenderTarget.multiview === true;
+
+		return renderer.toneMapping + ',' + renderer.currentColorSpace + ',' + renderer.xr.isPresenting + ',' + multiview;
 
 	}
 
@@ -1036,7 +1041,9 @@ class NodeManager extends DataMap {
 
 		if ( outputTarget.isArrayTexture ) {
 
-			if ( this.backend.isWebGLBackend ) {
+			const multiview = outputTarget.renderTarget !== null && outputTarget.renderTarget.multiview === true;
+
+			if ( this.backend.isWebGLBackend || multiview ) {
 
 				output = texture( outputTarget, screenUV ).depth( builtin( 'gl_ViewID_OVR' ) ).renderOutput( renderer.toneMapping, renderer.currentColorSpace );
 

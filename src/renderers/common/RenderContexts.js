@@ -45,6 +45,8 @@ class RenderContexts {
 
 		let attachmentState;
 
+		const multiview = renderTarget !== null && renderTarget.multiview === true;
+
 		if ( renderTarget === null ) {
 
 			attachmentState = 'default';
@@ -55,7 +57,7 @@ class RenderContexts {
 			const type = renderTarget.texture?.type;
 			const count = renderTarget.textures.length;
 
-			attachmentState = `${ count }:${ format }:${ type }:${ renderTarget.samples }:${ renderTarget.depthBuffer }:${ renderTarget.stencilBuffer }`;
+			attachmentState = `${ count }:${ format }:${ type }:${ renderTarget.samples }:${ renderTarget.depthBuffer }:${ renderTarget.stencilBuffer }:${ multiview }`;
 
 		}
 
@@ -87,6 +89,8 @@ class RenderContexts {
 		}
 
 		if ( renderTarget !== null ) renderState.sampleCount = renderTarget.samples === 0 ? 1 : renderTarget.samples;
+
+		renderState.multiview = multiview;
 
 		renderState.clearDepthValue = this.renderer.getClearDepth();
 		renderState.clearStencilValue = this.renderer.getClearStencil();

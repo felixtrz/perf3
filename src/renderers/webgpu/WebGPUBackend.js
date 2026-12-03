@@ -504,7 +504,7 @@ class WebGPUBackend extends Backend {
 
 		const camera = renderContext.camera;
 
-		return renderContext.depthTexture && renderContext.depthTexture.isArrayTexture === true && camera !== null && camera.isArrayCamera === true;
+		return renderContext.multiview !== true && renderContext.depthTexture && renderContext.depthTexture.isArrayTexture === true && camera !== null && camera.isArrayCamera === true;
 
 	}
 
@@ -609,6 +609,66 @@ class WebGPUBackend extends Backend {
 	}
 
 	/**
+	 * Returns the multisampled array texture of a multiview external render target, one layer
+	 * per view. It needs the `multisampled-array-textures` feature.
+	 *
+	 * @private
+	 * @param {RenderContext} renderContext - The render context.
+	 * @param {Object} textureData - The backend data for the external texture.
+	 * @param {number} layers - The number of layers.
+	 * @return {?GPUTexture} The multisampled array texture, or `null` without MSAA.
+	 */
+	_getExternalMSAAArrayTexture( renderContext, textureData, layers ) {
+
+		const samples = this.utils.getSampleCount( renderContext.sampleCount );
+		let texture = textureData.msaaArrayTexture;
+
+		if ( samples === 1 ) {
+
+			if ( texture !== undefined ) {
+
+				texture.destroy();
+				textureData.msaaArrayTexture = undefined;
+
+			}
+
+			return null;
+
+		}
+
+		const renderTarget = renderContext.renderTarget;
+
+		if ( texture === undefined ||
+			texture.width !== renderTarget.width ||
+			texture.height !== renderTarget.height ||
+			texture.depthOrArrayLayers !== layers ||
+			texture.sampleCount !== samples ||
+			texture.format !== textureData.format ) {
+
+			if ( texture !== undefined ) texture.destroy();
+
+			_textureDescriptor.label = renderTarget.texture.name + '-msaa-multiview';
+			_textureDescriptor.size.width = renderTarget.width;
+			_textureDescriptor.size.height = renderTarget.height;
+			_textureDescriptor.size.depthOrArrayLayers = layers;
+			_textureDescriptor.sampleCount = samples;
+			_textureDescriptor.format = textureData.format;
+			// Passes can resume after a framebuffer copy, so the attachment must support loading.
+			_textureDescriptor.usage = GPUTextureUsage.RENDER_ATTACHMENT;
+
+			texture = this.device.createTexture( _textureDescriptor );
+
+			_textureDescriptor.reset();
+
+			textureData.msaaArrayTexture = texture;
+
+		}
+
+		return texture;
+
+	}
+
+	/**
 	 * Creates attachment views for an external texture render target.
 	 *
 	 * @private
@@ -617,6 +677,30 @@ class WebGPUBackend extends Backend {
 	 * @return {Array<Object>} The attachment view descriptors.
 	 */
 	_createExternalTextureViews( renderContext, textureData ) {
+
+		if ( renderContext.multiview === true ) {
+
+			// Multiview: one attachment covers every layer, the view index selects the layer.
+
+			const layers = textureData.texture.depthOrArrayLayers;
+
+			_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+			_viewDescriptor.baseArrayLayer = 0;
+			_viewDescriptor.arrayLayerCount = layers;
+
+			const textureView = textureData.texture.createView( _viewDescriptor );
+			const msaaTexture = this._getExternalMSAAArrayTexture( renderContext, textureData, layers );
+			const msaaView = msaaTexture !== null ? msaaTexture.createView( _viewDescriptor ) : null;
+
+			_viewDescriptor.reset();
+
+			return [ {
+				view: msaaView !== null ? msaaView : textureView,
+				resolveTarget: msaaView !== null && renderContext.renderTarget.resolveColorBuffer === true ? textureView : undefined,
+				depthSlice: undefined
+			} ];
+
+		}
 
 		const textureViews = [];
 		const camera = renderContext.camera;
@@ -746,6 +830,14 @@ class WebGPUBackend extends Backend {
 
 						}
 
+					} else if ( renderContext.multiview === true ) {
+
+						// Multiview: one attachment covers every layer.
+
+						_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+						_viewDescriptor.baseArrayLayer = 0;
+						_viewDescriptor.arrayLayerCount = textures[ i ].image.depth;
+
 					} else {
 
 						_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
@@ -762,7 +854,7 @@ class WebGPUBackend extends Backend {
 
 					if ( textureData.msaaTexture !== undefined ) {
 
-						view = textureData.msaaTexture.createView();
+						view = renderContext.multiview === true ? textureData.msaaTexture.createView( _viewDescriptor ) : textureData.msaaTexture.createView();
 						resolveTarget = renderTarget.resolveColorBuffer === true ? textureView : undefined;
 
 					} else if ( textureData.msaaTextures !== undefined ) {
@@ -805,14 +897,21 @@ class WebGPUBackend extends Backend {
 			descriptorBase = {
 				textureViews,
 				colorAttachments,
-				descriptor: new GPURenderPassDescriptor()
+				descriptor: new GPURenderPassDescriptor(),
+				viewCount: renderContext.multiview === true ? renderTarget.depth : 1
 			};
 
 			if ( renderContext.depth ) {
 
 				const depthTextureData = this.get( renderContext.depthTexture );
 
-				if ( renderContext.depthTexture.isArrayTexture || renderContext.depthTexture.isCubeTexture ) {
+				if ( renderContext.multiview === true ) {
+
+					_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+					_viewDescriptor.baseArrayLayer = 0;
+					_viewDescriptor.arrayLayerCount = renderContext.depthTexture.image.depth;
+
+				} else if ( renderContext.depthTexture.isArrayTexture || renderContext.depthTexture.isCubeTexture ) {
 
 					_viewDescriptor.dimension = GPUTextureViewDimension.TwoD;
 					_viewDescriptor.arrayLayerCount = 1;
@@ -821,8 +920,19 @@ class WebGPUBackend extends Backend {
 				}
 
 				const depthStencilAttachment = new GPURenderPassDepthStencilAttachment();
-				const msaaDepthTexture = depthTextureData.msaaTextures?.[ renderContext.activeCubeFace ];
-				depthStencilAttachment.view = msaaDepthTexture !== undefined ? msaaDepthTexture.createView() : depthTextureData.texture.createView( _viewDescriptor );
+
+				if ( renderContext.multiview === true ) {
+
+					const msaaDepthTexture = depthTextureData.msaaTexture;
+					depthStencilAttachment.view = msaaDepthTexture !== undefined ? msaaDepthTexture.createView( _viewDescriptor ) : depthTextureData.texture.createView( _viewDescriptor );
+
+				} else {
+
+					const msaaDepthTexture = depthTextureData.msaaTextures?.[ renderContext.activeCubeFace ];
+					depthStencilAttachment.view = msaaDepthTexture !== undefined ? msaaDepthTexture.createView() : depthTextureData.texture.createView( _viewDescriptor );
+
+				}
+
 				descriptorBase.depthStencilAttachment = depthStencilAttachment;
 
 				_viewDescriptor.reset();
@@ -842,6 +952,7 @@ class WebGPUBackend extends Backend {
 		const descriptor = descriptorBase.descriptor;
 
 		descriptor.reset();
+		descriptor.viewCount = descriptorBase.viewCount;
 
 		// Apply dynamic properties to cached attachments
 		for ( let i = 0; i < descriptorBase.colorAttachments.length; i ++ ) {
@@ -1741,6 +1852,7 @@ class WebGPUBackend extends Backend {
 
 		let colorAttachments = [];
 		let depthStencilAttachment;
+		let viewCount = 1;
 
 		let supportsDepth;
 		let supportsStencil;
@@ -1811,6 +1923,7 @@ class WebGPUBackend extends Backend {
 
 			colorAttachments = descriptor.colorAttachments;
 			depthStencilAttachment = descriptor.depthStencilAttachment;
+			viewCount = descriptor.viewCount;
 
 		}
 
@@ -1858,7 +1971,8 @@ class WebGPUBackend extends Backend {
 
 		const currentPass = encoder.beginRenderPass( {
 			colorAttachments,
-			depthStencilAttachment
+			depthStencilAttachment,
+			viewCount
 		} );
 
 		currentPass.end();
@@ -2257,7 +2371,9 @@ class WebGPUBackend extends Backend {
 
 		const vertexBuffers = renderObject.getVertexBuffers();
 
-		if ( renderObject.camera.isArrayCamera && renderObject.camera.cameras.length > 0 ) {
+		// A multiview pass draws every camera of an array camera at once.
+
+		if ( renderObject.camera.isArrayCamera && renderObject.camera.cameras.length > 0 && context.multiview !== true ) {
 
 			const cameraData = this.get( renderObject.camera );
 			const cameras = renderObject.camera.cameras;
@@ -3123,6 +3239,15 @@ class WebGPUBackend extends Backend {
 	 * @param {Vector4} rectangle - A four dimensional vector defining the origin and dimension of the copy.
 	 */
 	copyFramebufferToTexture( texture, renderContext, rectangle ) {
+
+		if ( renderContext.multiview === true ) {
+
+			// The source has one layer per view, the destination is a 2D texture.
+			warnOnce( 'WebGPUBackend: copyFramebufferToTexture() is not supported in multiview render passes.' );
+
+			return;
+
+		}
 
 		const renderContextData = this.get( renderContext );
 

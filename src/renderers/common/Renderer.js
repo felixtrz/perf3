@@ -1844,7 +1844,7 @@ class Renderer {
 
 	_renderOutputLayers( quad, renderTarget ) {
 
-		const useMultiview = this.backend.isWebGLBackend === true && renderTarget.multiview === true;
+		const useMultiview = renderTarget.multiview === true;
 
 		if ( useMultiview || renderTarget.texture.isArrayTexture !== true || renderTarget.texture.image.depth <= 1 ) {
 

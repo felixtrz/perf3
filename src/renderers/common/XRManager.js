@@ -769,12 +769,20 @@ class XRManager extends EventDispatcher {
 
 		this._referenceSpace = await session.requestReferenceSpace( this.getReferenceSpaceType() );
 
+		// Multiview draws both views in one view-instanced pass into the two-layer projection texture.
+
+		const renderer = this._renderer;
+		const useMultiview = this._useMultiviewIfPossible === true &&
+			glProjLayer.textureArrayLength === 2 &&
+			renderer.hasFeature( 'view-instancing' ) &&
+			( renderer.samples <= 1 || renderer.hasFeature( 'multisampled-array-textures' ) );
+
 		this._xrRenderTarget = new RenderTarget( glProjLayer.textureWidth, glProjLayer.textureHeight, {
 			depth: 2,
 			minFilter: LinearFilter,
 			magFilter: LinearFilter,
 			depthBuffer: true,
-			multiview: false,
+			multiview: useMultiview,
 			useArrayDepthTexture: true,
 			storeMultisampledColorBuffer: false,
 			storeMultisampledDepthBuffer: false,
@@ -784,13 +792,13 @@ class XRManager extends EventDispatcher {
 
 		this._xrRenderTarget.texture.isArrayTexture = true;
 
-		if ( this._useMultiviewIfPossible === true ) {
+		if ( this._useMultiviewIfPossible === true && useMultiview === false ) {
 
-			warnOnce( 'THREE.XRManager: WebGPU XR does not support multiview yet. Disabling multiview for this XR session.' );
+			warnOnce( 'XRManager: WebGPU XR multiview needs the "view-instancing" device feature (and "multisampled-array-textures" with MSAA). Disabling multiview for this XR session.' );
 
 		}
 
-		this._useMultiview = false;
+		this._useMultiview = useMultiview;
 
 	}
 
@@ -1281,7 +1289,7 @@ class XRManager extends EventDispatcher {
 						colorSpace: renderer.outputColorSpace,
 						depthTexture: depthTexture,
 						stencilBuffer: renderer.stencil,
-						samples: attributes.antialias ? 4 : 0,
+						samples: renderer.needsFrameBufferTarget ? ( attributes.antialias ? 4 : 0 ) : renderer.samples,
 						resolveDepthBuffer: ( glProjLayer.ignoreDepthValues === false ),
 						resolveStencilBuffer: ( glProjLayer.ignoreDepthValues === false ),
 						storeMultisampledColorBuffer: false,

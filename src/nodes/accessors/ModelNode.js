@@ -181,7 +181,7 @@ export const highpModelViewMatrix = /*@__PURE__*/ ( Fn( ( builder ) => {
 
 		} );
 
-		highpModelViewMatrix = modelViewMatrices.element( camera.isMultiViewCamera ? builtin( 'gl_ViewID_OVR' ) : cameraIndex );
+		highpModelViewMatrix = modelViewMatrices.element( camera.isMultiViewCamera && builder.multiview === true ? builtin( 'gl_ViewID_OVR' ) : cameraIndex );
 
 	} else {
 
@@ -237,7 +237,7 @@ export const highpModelNormalViewMatrix = /*@__PURE__*/ ( Fn( ( builder ) => {
 
 		} );
 
-		highpModelNormalViewMatrix = normalViewMatrices.element( camera.isMultiViewCamera ? builtin( 'gl_ViewID_OVR' ) : cameraIndex );
+		highpModelNormalViewMatrix = normalViewMatrices.element( camera.isMultiViewCamera && builder.multiview === true ? builtin( 'gl_ViewID_OVR' ) : cameraIndex );
 
 	} else {
 

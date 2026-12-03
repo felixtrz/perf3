@@ -13,6 +13,10 @@ import { error, yieldToMain } from '../../../utils.js';
 
 const _chainKeys = [];
 const _cacheKeyValues = [];
+
+// IWSDK perf: Node's default updateReference() (returns the node itself; UniformGroupNode inherits it), see
+// NodeManager._getUpdatePlan()
+const _defaultUpdateReference = renderGroup.updateReference;
 const _lightsKeyValues = [ 0, 0 ];
 
 // Dedicated uniform for output pass array layer selection
@@ -1270,6 +1274,14 @@ class NodeManager extends DataMap {
 	 */
 	updateForRender( renderObject ) {
 
+		if ( this.renderer.iwsdkPerf.nodes !== false ) {
+
+			this._fastUpdateForRender( renderObject );
+
+			return;
+
+		}
+
 		const nodeFrame = this.getNodeFrameForRender( renderObject );
 		const nodeBuilder = renderObject.getNodeBuilderState();
 
@@ -1278,6 +1290,126 @@ class NodeManager extends DataMap {
 			nodeFrame.updateNode( node );
 
 		}
+
+	}
+
+	/**
+	 * Fast `updateForRender()` (IWSDK perf, group `nodes`): the same updates in the same order, without the calls for
+	 * frame/render nodes that are known to be up to date (see `_getUpdatePlan()`).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 */
+	_fastUpdateForRender( renderObject ) {
+
+		const nodeFrame = this.getNodeFrameForRender( renderObject );
+		const nodeBuilderState = renderObject.getNodeBuilderState();
+		const nodes = nodeBuilderState.updateNodes;
+
+		let plan = nodeBuilderState._updatePlan;
+
+		if ( plan === null || plan === undefined || plan.nodes !== nodes || plan.count !== nodes.length || plan.stale === true ) plan = this._getUpdatePlan( nodeBuilderState, nodeFrame );
+
+		const { kinds, types } = plan;
+
+		// frame/render nodes that ran or were up to date in this render, with no frame/render update since
+
+		const skip = plan.complete === true && plan.renderId === nodeFrame.renderId && plan.frameId === nodeFrame.frameId && plan.onceUpdates === nodeFrame.onceUpdates;
+
+		for ( let i = 0, l = nodes.length; i < l; i ++ ) {
+
+			const node = nodes[ i ];
+
+			if ( kinds[ i ] === 1 && skip === true ) {
+
+				if ( node.updateType === types[ i ] ) continue;
+
+				plan.stale = true; // the update type changed: new plan next time
+
+			}
+
+			nodeFrame.updateNode( node );
+
+		}
+
+		if ( skip === false ) {
+
+			// complete: every frame/render node is marked as updated for the current frame/render
+
+			let complete = true;
+
+			const updateMap = nodeFrame.updateMap;
+
+			for ( let i = 0, l = nodes.length; i < l; i ++ ) {
+
+				if ( kinds[ i ] !== 1 ) continue;
+
+				const maps = updateMap.get( nodes[ i ] );
+
+				if ( maps === undefined || ( types[ i ] === NodeUpdateType.FRAME ? maps.frameId !== nodeFrame.frameId : maps.renderId !== nodeFrame.renderId ) ) {
+
+					complete = false;
+					break;
+
+				}
+
+			}
+
+			plan.complete = complete;
+			plan.renderId = nodeFrame.renderId;
+			plan.frameId = nodeFrame.frameId;
+			plan.onceUpdates = nodeFrame.onceUpdates;
+
+		}
+
+	}
+
+	/**
+	 * Returns the update plan of a node builder state (IWSDK perf): which update nodes are frame/render nodes that
+	 * use themselves as update reference (kind 1: their update map entry is per node, so after one update per
+	 * frame/render every further call is a no-op), and their update types.
+	 *
+	 * @private
+	 * @param {NodeBuilderState} nodeBuilderState - The node builder state.
+	 * @param {NodeFrame} nodeFrame - The node frame (configured for the current render object).
+	 * @return {Object} The plan.
+	 */
+	_getUpdatePlan( nodeBuilderState, nodeFrame ) {
+
+		const nodes = nodeBuilderState.updateNodes;
+		const count = nodes.length;
+
+		const plan = {
+			nodes,
+			count,
+			kinds: new Uint8Array( count ),
+			types: new Array( count ),
+			stale: false,
+			complete: false,
+			renderId: - 1,
+			frameId: - 1,
+			onceUpdates: - 1
+		};
+
+		for ( let i = 0; i < count; i ++ ) {
+
+			const node = nodes[ i ];
+			const updateType = node.getUpdateType( nodeFrame );
+
+			plan.types[ i ] = updateType;
+
+			if ( ( updateType === NodeUpdateType.FRAME || updateType === NodeUpdateType.RENDER ) && updateType === node.updateType &&
+				node.updateReference === _defaultUpdateReference ) {
+
+				plan.kinds[ i ] = 1;
+
+			}
+
+		}
+
+		nodeBuilderState._updatePlan = plan;
+
+		return plan;
 
 	}
 

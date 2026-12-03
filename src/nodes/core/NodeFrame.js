@@ -67,6 +67,15 @@ class NodeFrame {
 		this.updateAfterMap = new WeakMap();
 
 		/**
+		 * How many frame and render updates `updateNode()` has executed (IWSDK perf: NodeManager skips frame/render
+		 * nodes that are up to date only while this count is unchanged).
+		 *
+		 * @type {number}
+		 * @default 0
+		 */
+		this.onceUpdates = 0;
+
+		/**
 		 * A reference to the current renderer.
 		 *
 		 * @type {?Renderer}
@@ -269,6 +278,8 @@ class NodeFrame {
 
 			if ( nodeUpdateMap.frameId !== this.frameId ) {
 
+				this.onceUpdates ++;
+
 				if ( node.update( this ) !== false ) {
 
 					nodeUpdateMap.frameId = this.frameId;
@@ -282,6 +293,8 @@ class NodeFrame {
 			const nodeUpdateMap = this._getMaps( this.updateMap, reference );
 
 			if ( nodeUpdateMap.renderId !== this.renderId ) {
+
+				this.onceUpdates ++;
 
 				if ( node.update( this ) !== false ) {
 

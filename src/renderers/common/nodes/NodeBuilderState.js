@@ -115,6 +115,15 @@ class NodeBuilderState {
 		 */
 		this.usedTimes = 0;
 
+		/**
+		 * The update plan of `NodeManager.updateForRender()` (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._updatePlan = null;
+
 	}
 
 	/**

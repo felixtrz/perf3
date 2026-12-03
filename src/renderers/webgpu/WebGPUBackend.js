@@ -46,6 +46,10 @@ const _textureDescriptor = new GPUTextureDescriptor();
 const _viewDescriptor = new GPUTextureViewDescriptor();
 const _extent3D = new GPUExtent3D();
 
+// IWSDK perf: clear value of a transient attachment that a clear() pass would have loaded
+
+const _iwsdkTransparentBlack = Object.freeze( { r: 0, g: 0, b: 0, a: 0 } );
+
 // IWSDK perf: clear value of attachments that are not cleared, load config of beginRender()
 
 const _iwsdkDefaultClearValue = Object.freeze( { r: 0, g: 0, b: 0, a: 1 } );
@@ -628,6 +632,11 @@ class WebGPUBackend extends Backend {
 		const samples = this.utils.getSampleCount( renderContext.sampleCount );
 		let texture = textureData.msaaArrayTexture;
 
+		// the target never stores its multisampled color: a transient attachment when available (IWSDK perf)
+
+		const transient = this.renderer.iwsdkPerf.transient !== false && GPUTextureUsage.TRANSIENT_ATTACHMENT !== undefined &&
+			renderContext.renderTarget.storeMultisampledColorBuffer === false;
+
 		if ( samples === 1 ) {
 
 			if ( texture !== undefined ) {
@@ -648,9 +657,12 @@ class WebGPUBackend extends Backend {
 			texture.height !== renderTarget.height ||
 			texture.depthOrArrayLayers !== layers ||
 			texture.sampleCount !== samples ||
-			texture.format !== textureData.format ) {
+			texture.format !== textureData.format ||
+			textureData.msaaArrayTransient !== transient ) {
 
 			if ( texture !== undefined ) texture.destroy();
+
+			textureData.msaaArrayTransient = transient;
 
 			_textureDescriptor.label = renderTarget.texture.name + '-msaa-multiview';
 			_textureDescriptor.size.width = renderTarget.width;
@@ -658,8 +670,8 @@ class WebGPUBackend extends Backend {
 			_textureDescriptor.size.depthOrArrayLayers = layers;
 			_textureDescriptor.sampleCount = samples;
 			_textureDescriptor.format = textureData.format;
-			// Passes can resume after a framebuffer copy, so the attachment must support loading.
-			_textureDescriptor.usage = GPUTextureUsage.RENDER_ATTACHMENT;
+			// Multiview passes never resume after a framebuffer copy: the attachment can be transient.
+			_textureDescriptor.usage = transient ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT : GPUTextureUsage.RENDER_ATTACHMENT;
 
 			texture = this.device.createTexture( _textureDescriptor );
 
@@ -2301,6 +2313,8 @@ class WebGPUBackend extends Backend {
 
 		//
 
+		if ( renderTargetContext !== null && this.renderer.iwsdkPerf.transient !== false ) this._clearTransientAttachments( renderTargetContext, colorAttachments, depthStencilAttachment );
+
 		_commandEncoderDescriptor.label = 'clear';
 		const encoder = device.createCommandEncoder( _commandEncoderDescriptor );
 		_commandEncoderDescriptor.reset();
@@ -2314,6 +2328,78 @@ class WebGPUBackend extends Backend {
 		currentPass.end();
 
 		submit( device, encoder.finish() );
+
+	}
+
+	/**
+	 * Makes the attachments of a clear pass valid for transient attachments (IWSDK perf): a transient attachment must
+	 * be cleared and discarded. A requested "load" becomes a clear to transparent black (loading discarded contents
+	 * gives zeros), so the resolved color is unchanged.
+	 *
+	 * @private
+	 * @param {RenderContext} renderContext - The render context.
+	 * @param {Array<Object>} colorAttachments - The color attachments of the clear pass.
+	 * @param {?Object} depthStencilAttachment - The depth/stencil attachment of the clear pass.
+	 */
+	_clearTransientAttachments( renderContext, colorAttachments, depthStencilAttachment ) {
+
+		const textures = renderContext.textures;
+
+		if ( textures !== null && textures.length > 0 ) {
+
+			const textureData = this.get( textures[ 0 ] );
+			const transient = textureData.transientAttachment === true || ( renderContext.multiview === true && textureData.msaaArrayTransient === true );
+
+			if ( transient ) {
+
+				for ( let i = 0; i < colorAttachments.length; i ++ ) {
+
+					const attachment = colorAttachments[ i ];
+
+					if ( attachment.loadOp !== GPULoadOp.Clear ) {
+
+						attachment.loadOp = GPULoadOp.Clear;
+						attachment.clearValue = _iwsdkTransparentBlack;
+
+					}
+
+					attachment.storeOp = GPUStoreOp.Discard;
+
+				}
+
+			}
+
+		}
+
+		if ( depthStencilAttachment && renderContext.depthTexture && this.get( renderContext.depthTexture ).transientAttachment === true ) {
+
+			if ( renderContext.depth ) {
+
+				if ( depthStencilAttachment.depthLoadOp !== GPULoadOp.Clear ) {
+
+					depthStencilAttachment.depthLoadOp = GPULoadOp.Clear;
+					depthStencilAttachment.depthClearValue = 0;
+
+				}
+
+				depthStencilAttachment.depthStoreOp = GPUStoreOp.Discard;
+
+			}
+
+			if ( renderContext.stencil ) {
+
+				if ( depthStencilAttachment.stencilLoadOp !== GPULoadOp.Clear ) {
+
+					depthStencilAttachment.stencilLoadOp = GPULoadOp.Clear;
+					depthStencilAttachment.stencilClearValue = 0;
+
+				}
+
+				depthStencilAttachment.stencilStoreOp = GPUStoreOp.Discard;
+
+			}
+
+		}
 
 	}
 

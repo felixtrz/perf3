@@ -360,7 +360,9 @@ class WebGPUTextureUtils {
 		const useSeparateMSAATextures = samples > 1 && renderTarget !== null && depth > 1 && dimension === GPUTextureDimension.TwoD && useMSAAArrayTexture === false;
 		const supportsTransientAttachments = GPUTextureUsage.TRANSIENT_ATTACHMENT !== undefined;
 		// Layered rendering can resume after a framebuffer copy, so its attachments must support loading.
-		const useTransientAttachments = supportsTransientAttachments && useSeparateMSAATextures === false && useMSAAArrayTexture === false;
+		// Multiview passes never resume after a framebuffer copy (copyFramebufferToTexture() is skipped in them), so
+		// their multisampled array attachments can be transient (IWSDK perf group `transient`).
+		const useTransientAttachments = supportsTransientAttachments && useSeparateMSAATextures === false && ( useMSAAArrayTexture === false || backend.renderer.iwsdkPerf.transient !== false );
 		const useTransientDepthAttachment = texture.isDepthTexture === true &&
 			useTransientAttachments &&
 			renderTarget?.storeMultisampledDepthBuffer === false &&
@@ -385,9 +387,15 @@ class WebGPUTextureUtils {
 
 		// when the multisampled data are discarded, try to use a transient attachment if possible
 
+		textureData.transientAttachment = false;
+
 		if ( primarySamples > 1 && useTransientDepthAttachment ) {
 
 			usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT;
+
+			// clear() must clear and discard transient attachments (IWSDK perf)
+
+			textureData.transientAttachment = true;
 
 		}
 
@@ -446,6 +454,10 @@ class WebGPUTextureUtils {
 				msaaTextureDescriptorGPU.usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TRANSIENT_ATTACHMENT;
 
 			}
+
+			// clear() must clear and discard transient attachments (IWSDK perf)
+
+			if ( useTransientDepthAttachment || useTransientColorAttachment ) textureData.transientAttachment = true;
 
 			if ( useSeparateMSAATextures ) {
 

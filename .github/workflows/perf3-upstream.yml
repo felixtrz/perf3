@@ -1,0 +1,64 @@
+name: perf3 upstream
+
+# Weekly: if three published a release newer than the fork's, try rebasing the fork onto it and open an issue with
+# the result (clean rebase or the commits that conflict). The rebase itself is done by hand (see PERF3.md).
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+      - name: Find the newest three release
+        id: find
+        run: |
+          git fetch --no-tags https://github.com/mrdoob/three.js.git '+refs/tags/r*:refs/tags/r*'
+          latest=$(git tag -l 'r[0-9]*' | sed 's/^r//' | sort -n | tail -1)
+          fork=$(git branch -r --list 'origin/iwsdk/r*' | sed 's#.*/iwsdk/r##' | sort -n | tail -1)
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "fork=$fork" >> "$GITHUB_OUTPUT"
+          echo "three r$latest, fork iwsdk/r$fork"
+      - name: Try the rebase
+        id: rebase
+        if: fromJSON(steps.find.outputs.latest) > fromJSON(steps.find.outputs.fork)
+        env:
+          LATEST: ${{ steps.find.outputs.latest }}
+          FORK: ${{ steps.find.outputs.fork }}
+        run: |
+          git config user.name 'perf3 bot'
+          git config user.email 'perf3-bot@users.noreply.github.com'
+          git switch -c "try/r$LATEST" "origin/iwsdk/r$FORK"
+          if git rebase --onto "r$LATEST" "r$FORK"; then
+            echo "result=clean" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "result<<EOF"
+              echo "conflict in: $(git log -1 --format=%s REBASE_HEAD)"
+              git diff --name-only --diff-filter=U
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            git rebase --abort
+          fi
+      - name: Open an issue
+        if: steps.rebase.outputs.result != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.find.outputs.latest }}
+          FORK: ${{ steps.find.outputs.fork }}
+          RESULT: ${{ steps.rebase.outputs.result }}
+        run: |
+          title="three r$LATEST is out: rebase iwsdk/r$FORK"
+          if gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number' | grep -q .; then exit 0; fi
+          printf 'Trial rebase of `iwsdk/r%s` onto `r%s`:\n\n```\n%s\n```\n\nSee PERF3.md > Maintaining.\n' "$FORK" "$LATEST" "$RESULT" > body.md
+          gh issue create --title "$title" --body-file body.md

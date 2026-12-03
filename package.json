@@ -1,7 +1,8 @@
 {
-  "name": "three",
+  "name": "perf3",
   "version": "0.187.0",
-  "description": "JavaScript 3D library",
+  "threeVersion": "0.187.0",
+  "description": "three.js with WebXR and performance patches for the Immersive Web SDK (based on three r187)",
   "type": "module",
   "main": "./build/three.cjs",
   "module": "./build/three.module.js",
@@ -20,7 +21,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/mrdoob/three.js"
+    "url": "git+https://github.com/felixtrz/perf3.git"
   },
   "sideEffects": [
     "./src/nodes/**/*"
@@ -31,7 +32,8 @@
     "LICENSE",
     "package.json",
     "README.md",
-    "src"
+    "src",
+    "PERF3.md"
   ],
   "directories": {
     "doc": "docs",
@@ -69,7 +71,9 @@
     "test-e2e-webgpu": "node test/e2e/puppeteer.js --webgpu",
     "test-treeshake": "rollup -c test/rollup.treeshake.config.js",
     "make-screenshot": "node test/e2e/puppeteer.js --make",
-    "make-tsl-reference": "node test/unit/tsl/make.js"
+    "make-tsl-reference": "node test/unit/tsl/make.js",
+    "test-perf3": "node test/iwsdk/run.js",
+    "prepublishOnly": "npm run build"
   },
   "keywords": [
     "three",
@@ -90,9 +94,9 @@
   "author": "mrdoob",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/mrdoob/three.js/issues"
+    "url": "https://github.com/felixtrz/perf3/issues"
   },
-  "homepage": "https://threejs.org/",
+  "homepage": "https://github.com/felixtrz/perf3#readme",
   "devDependencies": {
     "@eslint/js": "^9.0.0",
     "@rollup/plugin-node-resolve": "^16.0.0",
@@ -114,5 +118,9 @@
   "allowScripts": {
     "puppeteer": true,
     "fsevents": true
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   }
 }

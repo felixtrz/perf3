@@ -1,0 +1,50 @@
+name: perf3 release
+
+# Push a tag v0.<three release>.<n> on an iwsdk/r<N> branch: tests, then publishes perf3 to npm with the `next`
+# dist-tag (move `latest` after a device check: npm dist-tag add perf3@<version> latest).
+# Publishing uses npm trusted publishing: configure it once on npmjs.com (perf3 > Settings > Trusted publishing:
+# GitHub Actions, repository felixtrz/perf3, workflow perf3-release.yml); no npm token is stored.
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/perf3.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: 'npm'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Check version
+        run: |
+          node -e '
+            const p = require( "./package.json" );
+            const tag = process.env.GITHUB_REF_NAME;
+            const fail = ( m ) => { console.error( m ); process.exit( 1 ); };
+            if ( p.name !== "perf3" ) fail( `package name is ${ p.name }` );
+            if ( tag !== `v${ p.version }` ) fail( `tag ${ tag } does not match version ${ p.version }` );
+            const [ , minor ] = p.version.split( "." );
+            if ( p.threeVersion.split( "." )[ 1 ] !== minor ) fail( `version ${ p.version } is not on three ${ p.threeVersion }` );
+          '
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Publish
+        run: npm publish --tag next --provenance --access public

@@ -1137,7 +1137,23 @@ class WebGLBackend extends Backend {
 	draw( renderObject/*, info*/ ) {
 
 		const { object, pipeline, material, context, hardwareClippingPlanes } = renderObject;
-		const { programGPU } = this.get( pipeline );
+
+		let pipelineData = renderObject._pipelineBackendDataFor === pipeline ? renderObject._pipelineBackendData : null;
+
+		if ( pipelineData === null ) {
+
+			pipelineData = this.get( pipeline );
+
+			if ( this.renderer.iwsdkPerf.draw !== false ) {
+
+				renderObject._pipelineBackendData = pipelineData;
+				renderObject._pipelineBackendDataFor = pipeline;
+
+			}
+
+		}
+
+		const { programGPU } = pipelineData;
 
 		const { gl, state } = this;
 

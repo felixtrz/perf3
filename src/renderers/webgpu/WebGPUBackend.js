@@ -3013,7 +3013,22 @@ class WebGPUBackend extends Backend {
 
 		const { object, context, pipeline } = renderObject;
 		const renderContextData = this.renderer.iwsdkPerf.renderObject !== false ? this._getRenderObjectContextData( renderObject ) : this.get( context );
-		const pipelineData = this.get( pipeline );
+
+		let pipelineData = renderObject._pipelineBackendDataFor === pipeline ? renderObject._pipelineBackendData : null;
+
+		if ( pipelineData === null ) {
+
+			pipelineData = this.get( pipeline );
+
+			if ( this.renderer.iwsdkPerf.draw !== false ) {
+
+				renderObject._pipelineBackendData = pipelineData;
+				renderObject._pipelineBackendDataFor = pipeline;
+
+			}
+
+		}
+
 		const pipelineGPU = pipelineData.pipeline;
 
 		// Skip if pipeline has error

@@ -356,6 +356,16 @@ class RenderObject {
 		this._observerData = null;
 
 		/**
+		 * The backend data of `pipeline` and the pipeline it belongs to (IWSDK perf, group `draw`).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._pipelineBackendData = null;
+		this._pipelineBackendDataFor = null;
+
+		/**
 		 * The refresh plan of this render object (IWSDK perf, see `Bindings.getRefreshPlan()`): `null` until
 		 * computed, `false` if the render object takes full refreshes only.
 		 *

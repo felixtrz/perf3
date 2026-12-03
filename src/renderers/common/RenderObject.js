@@ -347,6 +347,15 @@ class RenderObject {
 		this.onDispose = null;
 
 		/**
+		 * The monitoring data of the fast change detection (IWSDK perf), owned by the node material observer.
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._observerData = null;
+
+		/**
 		 * This flag can be used for type testing.
 		 *
 		 * @type {boolean}

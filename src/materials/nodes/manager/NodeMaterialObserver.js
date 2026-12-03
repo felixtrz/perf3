@@ -123,6 +123,394 @@ const _textureCache = new WeakMap();
 const _outputTargetCache = new WeakMap();
 
 /**
+ * Fast-path material data (IWSDK perf), separate from `_materialCache` so both paths can run side by side.
+ *
+ * @private
+ * @type {WeakMap<Material,Object>}
+ */
+const _fastMaterialCache = new WeakMap();
+
+/**
+ * Fast-path geometry data (IWSDK perf).
+ *
+ * @private
+ * @type {WeakMap<BufferGeometry,Object>}
+ */
+const _fastGeometryCache = new WeakMap();
+
+/**
+ * Fast-path lights memo (IWSDK perf): the lights data of the last lights node and render.
+ *
+ * @private
+ */
+const _fastLights = { lightsNode: null, renderId: - 1, lightsData: null };
+
+/**
+ * Fast-path material checks (IWSDK perf), generated per refresh-property set of three's material classes: plain
+ * property reads compared with the snapshot values (in `refreshUniforms` order). Returns `true` on a difference.
+ *
+ * @private
+ * @type {Map<string,Function>}
+ */
+const _fastMaterialChecks = new Map( [
+	[ 'alphaTest,opacity', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.opacity !== v[ 1 ] ],
+	[ 'alphaTest,color,opacity', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.color !== v[ 1 ] ||
+			m.opacity !== v[ 2 ] ],
+	[ 'alphaTest,opacity,steps', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.opacity !== v[ 1 ] ||
+			m.steps !== v[ 2 ] ],
+	[ 'alphaTest,linewidth,opacity,wireframe', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.linewidth !== v[ 1 ] ||
+			m.opacity !== v[ 2 ] ||
+			m.wireframe !== v[ 3 ] ],
+	[ 'alphaTest,color,linewidth,map,opacity', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.color !== v[ 1 ] ||
+			m.linewidth !== v[ 2 ] ||
+			m.map !== v[ 3 ] ||
+			m.opacity !== v[ 4 ] ],
+	[ 'alphaMap,alphaTest,color,map,opacity,size', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.color !== v[ 2 ] ||
+			m.map !== v[ 3 ] ||
+			m.opacity !== v[ 4 ] ||
+			m.size !== v[ 5 ] ],
+	[ 'alphaMap,alphaTest,color,map,opacity,rotation', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.color !== v[ 2 ] ||
+			m.map !== v[ 3 ] ||
+			m.opacity !== v[ 4 ] ||
+			m.rotation !== v[ 5 ] ],
+	[ 'alphaMap,alphaTest,color,map,opacity,rotation,size', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.color !== v[ 2 ] ||
+			m.map !== v[ 3 ] ||
+			m.opacity !== v[ 4 ] ||
+			m.rotation !== v[ 5 ] ||
+			m.size !== v[ 6 ] ],
+	[ 'alphaTest,color,dashSize,gapSize,linewidth,map,opacity,scale', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.color !== v[ 1 ] ||
+			m.dashSize !== v[ 2 ] ||
+			m.gapSize !== v[ 3 ] ||
+			m.linewidth !== v[ 4 ] ||
+			m.map !== v[ 5 ] ||
+			m.opacity !== v[ 6 ] ||
+			m.scale !== v[ 7 ] ],
+	[ 'alphaTest,color,dashOffset,dashSize,gapSize,linewidth,map,opacity,scale', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.color !== v[ 1 ] ||
+			m.dashOffset !== v[ 2 ] ||
+			m.dashSize !== v[ 3 ] ||
+			m.gapSize !== v[ 4 ] ||
+			m.linewidth !== v[ 5 ] ||
+			m.map !== v[ 6 ] ||
+			m.opacity !== v[ 7 ] ||
+			m.scale !== v[ 8 ] ],
+	[ 'alphaMap,alphaTest,displacementBias,displacementMap,displacementScale,map,opacity', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.displacementBias !== v[ 2 ] ||
+			m.displacementMap !== v[ 3 ] ||
+			m.displacementScale !== v[ 4 ] ||
+			m.map !== v[ 5 ] ||
+			m.opacity !== v[ 6 ] ],
+	[ 'alphaMap,alphaTest,displacementBias,displacementMap,displacementScale,map,opacity,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.displacementBias !== v[ 2 ] ||
+			m.displacementMap !== v[ 3 ] ||
+			m.displacementScale !== v[ 4 ] ||
+			m.map !== v[ 5 ] ||
+			m.opacity !== v[ 6 ] ||
+			m.wireframe !== v[ 7 ] ],
+	[ 'alphaTest,bumpMap,bumpScale,displacementBias,displacementMap,displacementScale,normalMap,normalScale,opacity,wireframe', ( m, v ) =>
+		m.alphaTest !== v[ 0 ] ||
+			m.bumpMap !== v[ 1 ] ||
+			m.bumpScale !== v[ 2 ] ||
+			m.displacementBias !== v[ 3 ] ||
+			m.displacementMap !== v[ 4 ] ||
+			m.displacementScale !== v[ 5 ] ||
+			m.normalMap !== v[ 6 ] ||
+			m.normalScale !== v[ 7 ] ||
+			m.opacity !== v[ 8 ] ||
+			m.wireframe !== v[ 9 ] ],
+	[ 'alphaMap,alphaTest,bumpMap,bumpScale,color,displacementBias,displacementMap,displacementScale,map,matcap,normalMap,normalScale,opacity,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.bumpMap !== v[ 2 ] ||
+			m.bumpScale !== v[ 3 ] ||
+			m.color !== v[ 4 ] ||
+			m.displacementBias !== v[ 5 ] ||
+			m.displacementMap !== v[ 6 ] ||
+			m.displacementScale !== v[ 7 ] ||
+			m.map !== v[ 8 ] ||
+			m.matcap !== v[ 9 ] ||
+			m.normalMap !== v[ 10 ] ||
+			m.normalScale !== v[ 11 ] ||
+			m.opacity !== v[ 12 ] ||
+			m.wireframe !== v[ 13 ] ],
+	[ 'alphaMap,alphaTest,aoMap,aoMapIntensity,color,envMap,envMapRotation,lightMap,lightMapIntensity,map,opacity,reflectivity,refractionRatio,specularMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.aoMap !== v[ 2 ] ||
+			m.aoMapIntensity !== v[ 3 ] ||
+			m.color !== v[ 4 ] ||
+			m.envMap !== v[ 5 ] ||
+			m.envMapRotation !== v[ 6 ] ||
+			m.lightMap !== v[ 7 ] ||
+			m.lightMapIntensity !== v[ 8 ] ||
+			m.map !== v[ 9 ] ||
+			m.opacity !== v[ 10 ] ||
+			m.reflectivity !== v[ 11 ] ||
+			m.refractionRatio !== v[ 12 ] ||
+			m.specularMap !== v[ 13 ] ||
+			m.wireframe !== v[ 14 ] ],
+	[ 'alphaMap,alphaTest,aoMap,aoMapIntensity,bumpMap,bumpScale,color,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,gradientMap,lightMap,lightMapIntensity,map,normalMap,normalScale,opacity,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.aoMap !== v[ 2 ] ||
+			m.aoMapIntensity !== v[ 3 ] ||
+			m.bumpMap !== v[ 4 ] ||
+			m.bumpScale !== v[ 5 ] ||
+			m.color !== v[ 6 ] ||
+			m.displacementBias !== v[ 7 ] ||
+			m.displacementMap !== v[ 8 ] ||
+			m.displacementScale !== v[ 9 ] ||
+			m.emissive !== v[ 10 ] ||
+			m.emissiveIntensity !== v[ 11 ] ||
+			m.emissiveMap !== v[ 12 ] ||
+			m.gradientMap !== v[ 13 ] ||
+			m.lightMap !== v[ 14 ] ||
+			m.lightMapIntensity !== v[ 15 ] ||
+			m.map !== v[ 16 ] ||
+			m.normalMap !== v[ 17 ] ||
+			m.normalScale !== v[ 18 ] ||
+			m.opacity !== v[ 19 ] ||
+			m.wireframe !== v[ 20 ] ],
+	[ 'alphaMap,alphaTest,aoMap,aoMapIntensity,bumpMap,bumpScale,color,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,envMap,envMapIntensity,envMapRotation,lightMap,lightMapIntensity,map,normalMap,normalScale,opacity,reflectivity,refractionRatio,specularMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.aoMap !== v[ 2 ] ||
+			m.aoMapIntensity !== v[ 3 ] ||
+			m.bumpMap !== v[ 4 ] ||
+			m.bumpScale !== v[ 5 ] ||
+			m.color !== v[ 6 ] ||
+			m.displacementBias !== v[ 7 ] ||
+			m.displacementMap !== v[ 8 ] ||
+			m.displacementScale !== v[ 9 ] ||
+			m.emissive !== v[ 10 ] ||
+			m.emissiveIntensity !== v[ 11 ] ||
+			m.emissiveMap !== v[ 12 ] ||
+			m.envMap !== v[ 13 ] ||
+			m.envMapIntensity !== v[ 14 ] ||
+			m.envMapRotation !== v[ 15 ] ||
+			m.lightMap !== v[ 16 ] ||
+			m.lightMapIntensity !== v[ 17 ] ||
+			m.map !== v[ 18 ] ||
+			m.normalMap !== v[ 19 ] ||
+			m.normalScale !== v[ 20 ] ||
+			m.opacity !== v[ 21 ] ||
+			m.reflectivity !== v[ 22 ] ||
+			m.refractionRatio !== v[ 23 ] ||
+			m.specularMap !== v[ 24 ] ||
+			m.wireframe !== v[ 25 ] ],
+	[ 'alphaMap,alphaTest,aoMap,aoMapIntensity,bumpMap,bumpScale,color,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,envMap,envMapIntensity,envMapRotation,lightMap,lightMapIntensity,map,metalness,metalnessMap,normalMap,normalScale,opacity,roughness,roughnessMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.aoMap !== v[ 2 ] ||
+			m.aoMapIntensity !== v[ 3 ] ||
+			m.bumpMap !== v[ 4 ] ||
+			m.bumpScale !== v[ 5 ] ||
+			m.color !== v[ 6 ] ||
+			m.displacementBias !== v[ 7 ] ||
+			m.displacementMap !== v[ 8 ] ||
+			m.displacementScale !== v[ 9 ] ||
+			m.emissive !== v[ 10 ] ||
+			m.emissiveIntensity !== v[ 11 ] ||
+			m.emissiveMap !== v[ 12 ] ||
+			m.envMap !== v[ 13 ] ||
+			m.envMapIntensity !== v[ 14 ] ||
+			m.envMapRotation !== v[ 15 ] ||
+			m.lightMap !== v[ 16 ] ||
+			m.lightMapIntensity !== v[ 17 ] ||
+			m.map !== v[ 18 ] ||
+			m.metalness !== v[ 19 ] ||
+			m.metalnessMap !== v[ 20 ] ||
+			m.normalMap !== v[ 21 ] ||
+			m.normalScale !== v[ 22 ] ||
+			m.opacity !== v[ 23 ] ||
+			m.roughness !== v[ 24 ] ||
+			m.roughnessMap !== v[ 25 ] ||
+			m.wireframe !== v[ 26 ] ],
+	[ 'alphaMap,alphaTest,aoMap,aoMapIntensity,bumpMap,bumpScale,color,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,envMap,envMapIntensity,envMapRotation,lightMap,lightMapIntensity,map,normalMap,normalScale,opacity,reflectivity,refractionRatio,shininess,specular,specularMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.aoMap !== v[ 2 ] ||
+			m.aoMapIntensity !== v[ 3 ] ||
+			m.bumpMap !== v[ 4 ] ||
+			m.bumpScale !== v[ 5 ] ||
+			m.color !== v[ 6 ] ||
+			m.displacementBias !== v[ 7 ] ||
+			m.displacementMap !== v[ 8 ] ||
+			m.displacementScale !== v[ 9 ] ||
+			m.emissive !== v[ 10 ] ||
+			m.emissiveIntensity !== v[ 11 ] ||
+			m.emissiveMap !== v[ 12 ] ||
+			m.envMap !== v[ 13 ] ||
+			m.envMapIntensity !== v[ 14 ] ||
+			m.envMapRotation !== v[ 15 ] ||
+			m.lightMap !== v[ 16 ] ||
+			m.lightMapIntensity !== v[ 17 ] ||
+			m.map !== v[ 18 ] ||
+			m.normalMap !== v[ 19 ] ||
+			m.normalScale !== v[ 20 ] ||
+			m.opacity !== v[ 21 ] ||
+			m.reflectivity !== v[ 22 ] ||
+			m.refractionRatio !== v[ 23 ] ||
+			m.shininess !== v[ 24 ] ||
+			m.specular !== v[ 25 ] ||
+			m.specularMap !== v[ 26 ] ||
+			m.wireframe !== v[ 27 ] ],
+	[ 'alphaMap,alphaTest,anisotropy,anisotropyMap,anisotropyRotation,aoMap,aoMapIntensity,attenuationColor,attenuationDistance,bumpMap,bumpScale,clearcoat,clearcoatMap,clearcoatNormalMap,clearcoatNormalScale,clearcoatRoughness,clearcoatRoughnessMap,color,diffuseRoughness,diffuseRoughnessMap,dispersion,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,envMap,envMapIntensity,envMapRotation,ior,iridescence,iridescenceIOR,iridescenceMap,iridescenceThicknessMap,iridescenceThicknessMaximum,iridescenceThicknessMinimum,lightMap,lightMapIntensity,map,metalness,metalnessMap,normalMap,normalScale,opacity,retroreflectivity,roughness,roughnessMap,sheen,sheenColor,sheenColorMap,sheenRoughness,sheenRoughnessMap,specularColor,specularColorMap,specularIntensity,specularIntensityMap,thickness,thicknessMap,transmission,transmissionMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.anisotropy !== v[ 2 ] ||
+			m.anisotropyMap !== v[ 3 ] ||
+			m.anisotropyRotation !== v[ 4 ] ||
+			m.aoMap !== v[ 5 ] ||
+			m.aoMapIntensity !== v[ 6 ] ||
+			m.attenuationColor !== v[ 7 ] ||
+			m.attenuationDistance !== v[ 8 ] ||
+			m.bumpMap !== v[ 9 ] ||
+			m.bumpScale !== v[ 10 ] ||
+			m.clearcoat !== v[ 11 ] ||
+			m.clearcoatMap !== v[ 12 ] ||
+			m.clearcoatNormalMap !== v[ 13 ] ||
+			m.clearcoatNormalScale !== v[ 14 ] ||
+			m.clearcoatRoughness !== v[ 15 ] ||
+			m.clearcoatRoughnessMap !== v[ 16 ] ||
+			m.color !== v[ 17 ] ||
+			m.diffuseRoughness !== v[ 18 ] ||
+			m.diffuseRoughnessMap !== v[ 19 ] ||
+			m.dispersion !== v[ 20 ] ||
+			m.displacementBias !== v[ 21 ] ||
+			m.displacementMap !== v[ 22 ] ||
+			m.displacementScale !== v[ 23 ] ||
+			m.emissive !== v[ 24 ] ||
+			m.emissiveIntensity !== v[ 25 ] ||
+			m.emissiveMap !== v[ 26 ] ||
+			m.envMap !== v[ 27 ] ||
+			m.envMapIntensity !== v[ 28 ] ||
+			m.envMapRotation !== v[ 29 ] ||
+			m.ior !== v[ 30 ] ||
+			m.iridescence !== v[ 31 ] ||
+			m.iridescenceIOR !== v[ 32 ] ||
+			m.iridescenceMap !== v[ 33 ] ||
+			m.iridescenceThicknessMap !== v[ 34 ] ||
+			m.iridescenceThicknessMaximum !== v[ 35 ] ||
+			m.iridescenceThicknessMinimum !== v[ 36 ] ||
+			m.lightMap !== v[ 37 ] ||
+			m.lightMapIntensity !== v[ 38 ] ||
+			m.map !== v[ 39 ] ||
+			m.metalness !== v[ 40 ] ||
+			m.metalnessMap !== v[ 41 ] ||
+			m.normalMap !== v[ 42 ] ||
+			m.normalScale !== v[ 43 ] ||
+			m.opacity !== v[ 44 ] ||
+			m.retroreflectivity !== v[ 45 ] ||
+			m.roughness !== v[ 46 ] ||
+			m.roughnessMap !== v[ 47 ] ||
+			m.sheen !== v[ 48 ] ||
+			m.sheenColor !== v[ 49 ] ||
+			m.sheenColorMap !== v[ 50 ] ||
+			m.sheenRoughness !== v[ 51 ] ||
+			m.sheenRoughnessMap !== v[ 52 ] ||
+			m.specularColor !== v[ 53 ] ||
+			m.specularColorMap !== v[ 54 ] ||
+			m.specularIntensity !== v[ 55 ] ||
+			m.specularIntensityMap !== v[ 56 ] ||
+			m.thickness !== v[ 57 ] ||
+			m.thicknessMap !== v[ 58 ] ||
+			m.transmission !== v[ 59 ] ||
+			m.transmissionMap !== v[ 60 ] ||
+			m.wireframe !== v[ 61 ] ],
+	[ 'alphaMap,alphaTest,anisotropy,anisotropyMap,anisotropyRotation,aoMap,aoMapIntensity,attenuationColor,attenuationDistance,bumpMap,bumpScale,clearcoat,clearcoatMap,clearcoatNormalMap,clearcoatNormalScale,clearcoatRoughness,clearcoatRoughnessMap,color,diffuseRoughness,diffuseRoughnessMap,dispersion,displacementBias,displacementMap,displacementScale,emissive,emissiveIntensity,emissiveMap,envMap,envMapIntensity,envMapRotation,ior,iridescence,iridescenceIOR,iridescenceMap,iridescenceThicknessMap,iridescenceThicknessMaximum,iridescenceThicknessMinimum,lightMap,lightMapIntensity,map,metalness,metalnessMap,normalMap,normalScale,opacity,reflectivity,retroreflectivity,roughness,roughnessMap,sheen,sheenColor,sheenColorMap,sheenRoughness,sheenRoughnessMap,specularColor,specularColorMap,specularIntensity,specularIntensityMap,thickness,thicknessMap,transmission,transmissionMap,wireframe', ( m, v ) =>
+		m.alphaMap !== v[ 0 ] ||
+			m.alphaTest !== v[ 1 ] ||
+			m.anisotropy !== v[ 2 ] ||
+			m.anisotropyMap !== v[ 3 ] ||
+			m.anisotropyRotation !== v[ 4 ] ||
+			m.aoMap !== v[ 5 ] ||
+			m.aoMapIntensity !== v[ 6 ] ||
+			m.attenuationColor !== v[ 7 ] ||
+			m.attenuationDistance !== v[ 8 ] ||
+			m.bumpMap !== v[ 9 ] ||
+			m.bumpScale !== v[ 10 ] ||
+			m.clearcoat !== v[ 11 ] ||
+			m.clearcoatMap !== v[ 12 ] ||
+			m.clearcoatNormalMap !== v[ 13 ] ||
+			m.clearcoatNormalScale !== v[ 14 ] ||
+			m.clearcoatRoughness !== v[ 15 ] ||
+			m.clearcoatRoughnessMap !== v[ 16 ] ||
+			m.color !== v[ 17 ] ||
+			m.diffuseRoughness !== v[ 18 ] ||
+			m.diffuseRoughnessMap !== v[ 19 ] ||
+			m.dispersion !== v[ 20 ] ||
+			m.displacementBias !== v[ 21 ] ||
+			m.displacementMap !== v[ 22 ] ||
+			m.displacementScale !== v[ 23 ] ||
+			m.emissive !== v[ 24 ] ||
+			m.emissiveIntensity !== v[ 25 ] ||
+			m.emissiveMap !== v[ 26 ] ||
+			m.envMap !== v[ 27 ] ||
+			m.envMapIntensity !== v[ 28 ] ||
+			m.envMapRotation !== v[ 29 ] ||
+			m.ior !== v[ 30 ] ||
+			m.iridescence !== v[ 31 ] ||
+			m.iridescenceIOR !== v[ 32 ] ||
+			m.iridescenceMap !== v[ 33 ] ||
+			m.iridescenceThicknessMap !== v[ 34 ] ||
+			m.iridescenceThicknessMaximum !== v[ 35 ] ||
+			m.iridescenceThicknessMinimum !== v[ 36 ] ||
+			m.lightMap !== v[ 37 ] ||
+			m.lightMapIntensity !== v[ 38 ] ||
+			m.map !== v[ 39 ] ||
+			m.metalness !== v[ 40 ] ||
+			m.metalnessMap !== v[ 41 ] ||
+			m.normalMap !== v[ 42 ] ||
+			m.normalScale !== v[ 43 ] ||
+			m.opacity !== v[ 44 ] ||
+			m.reflectivity !== v[ 45 ] ||
+			m.retroreflectivity !== v[ 46 ] ||
+			m.roughness !== v[ 47 ] ||
+			m.roughnessMap !== v[ 48 ] ||
+			m.sheen !== v[ 49 ] ||
+			m.sheenColor !== v[ 50 ] ||
+			m.sheenColorMap !== v[ 51 ] ||
+			m.sheenRoughness !== v[ 52 ] ||
+			m.sheenRoughnessMap !== v[ 53 ] ||
+			m.specularColor !== v[ 54 ] ||
+			m.specularColorMap !== v[ 55 ] ||
+			m.specularIntensity !== v[ 56 ] ||
+			m.specularIntensityMap !== v[ 57 ] ||
+			m.thickness !== v[ 58 ] ||
+			m.thicknessMap !== v[ 59 ] ||
+			m.transmission !== v[ 60 ] ||
+			m.transmissionMap !== v[ 61 ] ||
+			m.wireframe !== v[ 62 ] ]
+] );
+
+/**
  * This class is used by {@link WebGPURenderer} as management component.
  * It's primary purpose is to determine whether render objects require a
  * refresh right before they are going to be rendered or not.
@@ -172,6 +560,15 @@ class NodeMaterialObserver {
 		 * @default 0
 		 */
 		this.renderId = 0;
+
+		/**
+		 * The render ID of the fast path's shared-uniforms refresh (IWSDK perf).
+		 *
+		 * @private
+		 * @type {number}
+		 * @default 0
+		 */
+		this._fastRenderId = 0;
 
 	}
 
@@ -1064,6 +1461,724 @@ class NodeMaterialObserver {
 	}
 
 	/**
+	 * Returns the fast-path data of the given material (IWSDK perf).
+	 *
+	 * @private
+	 * @param {Material} material - The material.
+	 * @return {Object} The material data.
+	 */
+	_getFastMaterialData( material ) {
+
+		let data = _fastMaterialCache.get( material );
+
+		if ( data === undefined ) {
+
+			data = { renderId: - 1, version: 0, keys: [], values: [], check: null, objects: [], snapshots: [], textures: [], textureData: [] };
+
+			this._snapshotFastMaterialData( material, data );
+
+			_fastMaterialCache.set( material, data );
+
+		}
+
+		return data;
+
+	}
+
+	/**
+	 * Takes the snapshot of a material's refresh properties (IWSDK perf): the defined properties with their values
+	 * (primitives, `null` or object identities), the values of the Color/Vector/Euler objects and the state of the
+	 * textures behind them.
+	 *
+	 * @private
+	 * @param {Material} material - The material.
+	 * @param {Object} data - The material data.
+	 */
+	_snapshotFastMaterialData( material, data ) {
+
+		const { keys, values, objects, snapshots, textures, textureData } = data;
+
+		keys.length = 0;
+		values.length = 0;
+		objects.length = 0;
+		snapshots.length = 0;
+		textures.length = 0;
+		textureData.length = 0;
+
+		const refreshUniforms = this.refreshUniforms;
+
+		for ( let i = 0; i < refreshUniforms.length; i ++ ) {
+
+			const property = refreshUniforms[ i ];
+			const value = material[ property ];
+
+			if ( value === undefined ) continue;
+
+			keys.push( property );
+			values.push( value );
+
+			if ( value !== null && typeof value === 'object' ) {
+
+				if ( value.isTexture === true ) {
+
+					const cache = this.getTextureData( value );
+
+					textures.push( value );
+					textureData.push( { version: value.version, cache, cacheVersion: cache._version, transform: this.getTextureTransformData( value ) } );
+
+				} else if ( value.clone !== undefined && value.equals !== undefined ) {
+
+					objects.push( value );
+					snapshots.push( value.clone() );
+
+				}
+
+			}
+
+		}
+
+		data.check = _fastMaterialChecks.get( keys.join( ',' ) ) || null;
+
+	}
+
+	/**
+	 * Returns `true` if a refresh property of the material changed since the snapshot (IWSDK perf).
+	 *
+	 * @private
+	 * @param {Material} material - The material.
+	 * @param {Object} data - The material data.
+	 * @return {boolean} Whether the material changed.
+	 */
+	_fastMaterialChanged( material, data ) {
+
+		const values = data.values;
+
+		if ( data.check !== null ) {
+
+			if ( data.check( material, values ) === true ) return true;
+
+		} else {
+
+			const keys = data.keys;
+
+			for ( let i = 0, l = keys.length; i < l; i ++ ) {
+
+				if ( material[ keys[ i ] ] !== values[ i ] ) return true;
+
+			}
+
+		}
+
+		const objects = data.objects;
+		const snapshots = data.snapshots;
+
+		for ( let i = 0, l = objects.length; i < l; i ++ ) {
+
+			if ( snapshots[ i ].equals( objects[ i ] ) === false ) return true;
+
+		}
+
+		const textures = data.textures;
+		const textureData = data.textureData;
+
+		for ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+			const texture = textures[ i ];
+			const state = textureData[ i ];
+
+			if ( state.version !== texture.version || state.cacheVersion !== state.cache._version || this.equalsTextureTransform( state.transform, texture ) === false ) return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * Returns the fast-path data of the given geometry (IWSDK perf).
+	 *
+	 * @private
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @return {Object} The geometry data.
+	 */
+	_getFastGeometryData( geometry ) {
+
+		let data = _fastGeometryCache.get( geometry );
+
+		if ( data === undefined ) {
+
+			data = { renderId: - 1, version: 0, names: [], attributes: [], buffers: [], versions: [], index: null, indexVersion: - 1, drawStart: 0, drawCount: 0 };
+
+			this._snapshotFastGeometryData( geometry, data );
+
+			// force refresh on dispose
+
+			geometry.addEventListener( 'dispose', () => {
+
+				data.version ++;
+
+			} );
+
+			_fastGeometryCache.set( geometry, data );
+
+		}
+
+		return data;
+
+	}
+
+	/**
+	 * Takes the snapshot of a geometry's attributes, index and draw range (IWSDK perf).
+	 *
+	 * @private
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Object} data - The geometry data.
+	 */
+	_snapshotFastGeometryData( geometry, data ) {
+
+		const { names, attributes, buffers, versions } = data;
+
+		names.length = 0;
+		attributes.length = 0;
+		buffers.length = 0;
+		versions.length = 0;
+
+		const geometryAttributes = geometry.attributes;
+
+		for ( const name in geometryAttributes ) {
+
+			const attribute = geometryAttributes[ name ];
+			const buffer = attribute.isInterleavedBufferAttribute ? attribute.data : attribute;
+
+			names.push( name );
+			attributes.push( attribute );
+			buffers.push( buffer );
+			versions.push( buffer.version );
+
+		}
+
+		const index = geometry.index;
+
+		data.index = index;
+		data.indexVersion = index ? index.version : - 1;
+		data.drawStart = geometry.drawRange.start;
+		data.drawCount = geometry.drawRange.count;
+
+	}
+
+	/**
+	 * Returns `true` if the geometry's attributes, index or draw range changed since the snapshot (IWSDK perf).
+	 *
+	 * @private
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Object} data - The geometry data.
+	 * @return {boolean} Whether the geometry changed.
+	 */
+	_fastGeometryChanged( geometry, data ) {
+
+		const geometryAttributes = geometry.attributes;
+		const names = data.names;
+
+		let count = 0;
+
+		for ( const _ in geometryAttributes ) count ++; // eslint-disable-line no-unused-vars
+
+		if ( count !== names.length ) return true;
+
+		const attributes = data.attributes;
+		const buffers = data.buffers;
+		const versions = data.versions;
+
+		for ( let i = 0, l = names.length; i < l; i ++ ) {
+
+			const attribute = geometryAttributes[ names[ i ] ];
+
+			if ( attribute !== attributes[ i ] ) return true;
+
+			const buffer = attribute.isInterleavedBufferAttribute ? attribute.data : attribute;
+
+			if ( buffer !== buffers[ i ] || buffer.version !== versions[ i ] ) return true;
+
+		}
+
+		const index = geometry.index;
+
+		if ( index !== data.index || ( index && index.version !== data.indexVersion ) ) return true;
+
+		const drawRange = geometry.drawRange;
+
+		return drawRange.start !== data.drawStart || drawRange.count !== data.drawCount;
+
+	}
+
+	/**
+	 * Creates the fast-path monitoring data of a render object (IWSDK perf): the same state as
+	 * `getRenderObjectData()`, kept on the render object.
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Object} The monitoring data.
+	 */
+	_createFastRenderObjectData( renderObject ) {
+
+		const { geometry, material, object } = renderObject;
+
+		const materialData = this._getFastMaterialData( material );
+		const geometryData = this._getFastGeometryData( geometry );
+
+		const data = {
+			observer: this,
+			materialData,
+			materialVersion: materialData.version,
+			geometry,
+			geometryData,
+			geometryVersion: geometryData.version,
+			attributesDisposeVersion: renderObject._geometries.attributes.disposeVersion,
+			worldMatrix: object.matrixWorld.clone(),
+			center: object.center ? object.center.clone() : null,
+			morphTargetInfluences: object.morphTargetInfluences ? object.morphTargetInfluences.slice() : null,
+			instanceMatrix: null,
+			instanceMatrixVersion: null,
+			instanceColor: null,
+			instanceColorVersion: null,
+			morphTextureVersion: null,
+			matricesTextureVersion: null,
+			colorsTextureVersion: null,
+			indirectTextureVersion: null,
+			version: renderObject.bundle !== null ? renderObject.bundle.version : undefined,
+			outputTarget: null,
+			outputTargetVersion: 0,
+			environmentIntensity: 0,
+			environmentRotation: null,
+			environmentVersion: null,
+			lights: null
+		};
+
+		if ( object.isInstancedMesh === true ) {
+
+			data.instanceMatrix = object.instanceMatrix;
+			data.instanceMatrixVersion = object.instanceMatrix.version;
+			data.instanceColor = object.instanceColor;
+			data.instanceColorVersion = object.instanceColor !== null ? object.instanceColor.version : null;
+			data.morphTextureVersion = object.morphTexture !== null ? object.morphTexture.version : null;
+
+		}
+
+		if ( object.isBatchedMesh === true ) {
+
+			data.matricesTextureVersion = object._matricesTexture.version;
+			data.colorsTextureVersion = object._colorsTexture !== null ? object._colorsTexture.version : null;
+			data.indirectTextureVersion = object._indirectTexture.version;
+
+		}
+
+		// global data
+
+		data.outputTarget = this.getOutputTarget( renderObject.renderer );
+		data.outputTargetVersion = this.getOutputTargetData( data.outputTarget, renderObject.context )._version;
+
+		const { environment, environmentIntensity, environmentRotation } = renderObject.scene;
+
+		data.environmentIntensity = environmentIntensity;
+		data.environmentRotation = environmentRotation.clone();
+		data.environmentVersion = environment !== null ? this.getTextureData( environment )._version : null;
+
+		data.lights = this.getLightsData( renderObject.lightsNode.getBuiltinLights(), [] );
+
+		return data;
+
+	}
+
+	/**
+	 * Fast-path `getLights()` (IWSDK perf): memoizes the last lights node and render.
+	 *
+	 * @private
+	 * @param {LightsNode} lightsNode - The lights node.
+	 * @param {number} renderId - The render ID.
+	 * @return {Array<Object>} The lights data.
+	 */
+	_getFastLights( lightsNode, renderId ) {
+
+		if ( _fastLights.lightsNode === lightsNode && _fastLights.renderId === renderId ) return _fastLights.lightsData;
+
+		const lightsData = this.getLights( lightsNode, renderId );
+
+		_fastLights.lightsNode = lightsNode;
+		_fastLights.renderId = renderId;
+		_fastLights.lightsData = lightsData;
+
+		return lightsData;
+
+	}
+
+	/**
+	 * Fast-path `equals()` (IWSDK perf): the same checks in the same order on the render object's own data.
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {Object} renderObjectData - The fast-path monitoring data.
+	 * @param {Array<Object>} lightsData - The current material lights.
+	 * @param {number} renderId - The current render ID.
+	 * @return {boolean} Whether the given render object is equal to its cached state or not.
+	 */
+	_fastEquals( renderObject, renderObjectData, lightsData, renderId ) {
+
+		const { object, material, geometry } = renderObject;
+
+		// world matrix
+
+		if ( renderObjectData.worldMatrix.equals( object.matrixWorld ) !== true ) {
+
+			renderObjectData.worldMatrix.copy( object.matrixWorld );
+
+			return false;
+
+		}
+
+		// material, checked once per render for all render objects
+
+		const materialData = renderObjectData.materialData;
+
+		if ( materialData.renderId !== renderId ) {
+
+			materialData.renderId = renderId;
+
+			if ( this._fastMaterialChanged( material, materialData ) === true ) {
+
+				this._snapshotFastMaterialData( material, materialData );
+
+				materialData.version ++;
+
+			}
+
+		}
+
+		if ( renderObjectData.materialVersion !== materialData.version ) {
+
+			renderObjectData.materialVersion = materialData.version;
+
+			return false;
+
+		}
+
+		const outputTargetData = this.getOutputTargetData( renderObjectData.outputTarget, renderObject.context );
+
+		if ( renderObjectData.outputTargetVersion !== outputTargetData._version ) {
+
+			renderObjectData.outputTargetVersion = outputTargetData._version;
+
+			return false;
+
+		}
+
+		// geometry, checked once per render for all render objects
+
+		if ( renderObjectData.geometry !== geometry ) {
+
+			renderObjectData.geometry = geometry;
+			renderObjectData.geometryData = this._getFastGeometryData( geometry );
+			renderObjectData.geometryVersion = renderObjectData.geometryData.version;
+
+			return false;
+
+		}
+
+		const geometryData = renderObjectData.geometryData;
+
+		if ( geometryData.renderId !== renderId ) {
+
+			geometryData.renderId = renderId;
+
+			if ( this._fastGeometryChanged( geometry, geometryData ) === true ) {
+
+				this._snapshotFastGeometryData( geometry, geometryData );
+
+				geometryData.version ++;
+
+			}
+
+		}
+
+		if ( renderObjectData.geometryVersion !== geometryData.version ) {
+
+			renderObjectData.geometryVersion = geometryData.version;
+
+			return false;
+
+		}
+
+		// morph targets
+
+		const morphTargetInfluences = renderObjectData.morphTargetInfluences;
+
+		if ( morphTargetInfluences !== null ) {
+
+			let morphChanged = false;
+
+			for ( let i = 0; i < morphTargetInfluences.length; i ++ ) {
+
+				if ( morphTargetInfluences[ i ] !== object.morphTargetInfluences[ i ] ) {
+
+					morphTargetInfluences[ i ] = object.morphTargetInfluences[ i ];
+					morphChanged = true;
+
+				}
+
+			}
+
+			if ( morphChanged ) return false;
+
+		}
+
+		// instancing
+
+		if ( object.isInstancedMesh === true ) {
+
+			const instanceColorVersion = object.instanceColor !== null ? object.instanceColor.version : null;
+			const morphTextureVersion = object.morphTexture !== null ? object.morphTexture.version : null;
+
+			if ( renderObjectData.instanceMatrix !== object.instanceMatrix ||
+				renderObjectData.instanceMatrixVersion !== object.instanceMatrix.version ||
+				renderObjectData.instanceColor !== object.instanceColor ||
+				renderObjectData.instanceColorVersion !== instanceColorVersion ||
+				renderObjectData.morphTextureVersion !== morphTextureVersion ) {
+
+				renderObjectData.instanceMatrix = object.instanceMatrix;
+				renderObjectData.instanceMatrixVersion = object.instanceMatrix.version;
+				renderObjectData.instanceColor = object.instanceColor;
+				renderObjectData.instanceColorVersion = instanceColorVersion;
+				renderObjectData.morphTextureVersion = morphTextureVersion;
+
+				return false;
+
+			}
+
+		}
+
+		// batching
+
+		if ( object.isBatchedMesh === true ) {
+
+			const colorsTextureVersion = object._colorsTexture !== null ? object._colorsTexture.version : null;
+
+			if ( renderObjectData.matricesTextureVersion !== object._matricesTexture.version ||
+				renderObjectData.colorsTextureVersion !== colorsTextureVersion ||
+				renderObjectData.indirectTextureVersion !== object._indirectTexture.version ) {
+
+				renderObjectData.matricesTextureVersion = object._matricesTexture.version;
+				renderObjectData.colorsTextureVersion = colorsTextureVersion;
+				renderObjectData.indirectTextureVersion = object._indirectTexture.version;
+
+				return false;
+
+			}
+
+		}
+
+		// lights
+
+		const lights = renderObjectData.lights;
+
+		if ( lights.length !== lightsData.length ) {
+
+			// a light was added or removed: the render object is normally rebuilt (lights cache key), stay safe
+
+			this.getLightsData( renderObject.lightsNode.getBuiltinLights(), lights );
+
+			return false;
+
+		}
+
+		for ( let i = 0; i < lightsData.length; i ++ ) {
+
+			const lightData = lights[ i ];
+			const currentLightData = lightsData[ i ];
+
+			if ( lightData.map !== currentLightData.map || lightData.cacheVersion !== currentLightData.cacheVersion ||
+				lightData.shadowMapWidth !== currentLightData.shadowMapWidth || lightData.shadowMapHeight !== currentLightData.shadowMapHeight ) {
+
+				lightData.map = currentLightData.map;
+				lightData.cacheVersion = currentLightData.cacheVersion;
+				lightData.shadowMapWidth = currentLightData.shadowMapWidth;
+				lightData.shadowMapHeight = currentLightData.shadowMapHeight;
+
+				return false;
+
+			}
+
+		}
+
+		// scene
+
+		const scene = renderObject.scene;
+
+		if ( scene.environment !== null && material.envMap === null ) {
+
+			const environmentVersion = this.getTextureData( scene.environment )._version;
+
+			if ( renderObjectData.environmentIntensity !== scene.environmentIntensity ||
+					renderObjectData.environmentRotation.equals( scene.environmentRotation ) === false ||
+					renderObjectData.environmentVersion !== environmentVersion ) {
+
+				renderObjectData.environmentIntensity = scene.environmentIntensity;
+				renderObjectData.environmentRotation.copy( scene.environmentRotation );
+				renderObjectData.environmentVersion = environmentVersion;
+
+				return false;
+
+			}
+
+		}
+
+		// center
+
+		if ( renderObjectData.center !== null ) {
+
+			if ( renderObjectData.center.equals( object.center ) === false ) {
+
+				renderObjectData.center.copy( object.center );
+
+				return false;
+
+			}
+
+		}
+
+		// bundle
+
+		if ( renderObject.bundle !== null ) {
+
+			renderObjectData.version = renderObject.bundle.version;
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Fast-path `needsRefresh()` (IWSDK perf).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {NodeFrame} nodeFrame - The current node frame.
+	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
+	 */
+	_fastNeedsRefresh( renderObject, nodeFrame ) {
+
+		const renderObjectData = renderObject._observerData;
+
+		if ( this.hasNode || this.hasAnimation || this.hasDynamicInstancing( renderObject.object ) ) return RenderObjectRefreshType.FULL;
+
+		if ( renderObjectData === null || renderObjectData.observer !== this ) {
+
+			renderObject._observerData = this._createFastRenderObjectData( renderObject );
+
+			return RenderObjectRefreshType.FULL;
+
+		}
+
+		if ( this.needsVelocity( nodeFrame.renderer ) ) return RenderObjectRefreshType.FULL;
+
+		const { renderId } = nodeFrame;
+
+		let refreshType = RenderObjectRefreshType.NONE;
+
+		// shared UBOs are potentially never updated when objects don't change: update them at least once per render
+
+		if ( this._fastRenderId !== renderId ) {
+
+			this._fastRenderId = renderId;
+
+			refreshType = RenderObjectRefreshType.SHARED;
+
+		}
+
+		// bindings might refer to per-target resources so a target switch needs a full refresh
+
+		const outputTarget = this.getOutputTarget( nodeFrame.renderer );
+
+		if ( renderObjectData.outputTarget !== outputTarget ) {
+
+			renderObjectData.outputTarget = outputTarget;
+
+			refreshType = RenderObjectRefreshType.FULL;
+
+		}
+
+		// re-upload disposed attributes. checked before the static early out since other geometries can destroy shared buffers
+
+		if ( renderObjectData.attributesDisposeVersion !== renderObject._geometries.attributes.disposeVersion ) {
+
+			if ( this.hasDisposedAttributes( renderObject, renderObjectData ) ) refreshType = RenderObjectRefreshType.FULL;
+
+		}
+
+		const isStatic = renderObject.object.static === true;
+		const isBundle = renderObject.bundle !== null && renderObject.bundle.static === true && renderObjectData.version === renderObject.bundle.version;
+
+		if ( isStatic || isBundle )
+			return refreshType;
+
+		const lightsData = this._getFastLights( renderObject.lightsNode, renderId );
+
+		if ( this._fastEquals( renderObject, renderObjectData, lightsData, renderId ) === false ) {
+
+			refreshType = RenderObjectRefreshType.FULL;
+
+		}
+
+		return refreshType;
+
+	}
+
+	/**
+	 * Verification mode (IWSDK perf, `renderer.iwsdkPerf.observer = 'verify'`): runs the fast path and three's
+	 * original change detection side by side, returns the stronger refresh and records every render object the fast
+	 * path would have refreshed less than the original in `renderer.iwsdkPerf.verifyStats`.
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {NodeFrame} nodeFrame - The current node frame.
+	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
+	 */
+	_verifyNeedsRefresh( renderObject, nodeFrame ) {
+
+		const fast = this._fastNeedsRefresh( renderObject, nodeFrame );
+		const original = this._originalNeedsRefresh( renderObject, nodeFrame );
+
+		const perf = nodeFrame.renderer.iwsdkPerf;
+		const stats = perf.verifyStats || ( perf.verifyStats = { checks: 0, missed: 0, extra: 0, misses: [] } );
+
+		stats.checks ++;
+
+		if ( fast < original ) {
+
+			stats.missed ++;
+
+			if ( stats.misses.length < 50 ) {
+
+				stats.misses.push( {
+					renderId: nodeFrame.renderId,
+					object: renderObject.object.name || renderObject.object.type,
+					material: renderObject.material.name || renderObject.material.type,
+					fast,
+					original
+				} );
+
+			}
+
+		} else if ( fast > original ) {
+
+			stats.extra ++;
+
+		}
+
+		return fast > original ? fast : original;
+
+	}
+
+	/**
 	 * Checks if the given render object requires a refresh.
 	 *
 	 * @param {RenderObject} renderObject - The render object.
@@ -1071,6 +2186,28 @@ class NodeMaterialObserver {
 	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
 	 */
 	needsRefresh( renderObject, nodeFrame ) {
+
+		const perf = nodeFrame.renderer.iwsdkPerf;
+
+		if ( perf !== undefined && perf.observer !== false ) {
+
+			return perf.observer === 'verify' ? this._verifyNeedsRefresh( renderObject, nodeFrame ) : this._fastNeedsRefresh( renderObject, nodeFrame );
+
+		}
+
+		return this._originalNeedsRefresh( renderObject, nodeFrame );
+
+	}
+
+	/**
+	 * Three's original `needsRefresh()`.
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {NodeFrame} nodeFrame - The current node frame.
+	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
+	 */
+	_originalNeedsRefresh( renderObject, nodeFrame ) {
 
 		if ( this.hasNode || this.hasAnimation || this.hasDynamicInstancing( renderObject.object ) || this.firstInitialization( renderObject ) || this.needsVelocity( nodeFrame.renderer ) )
 			return RenderObjectRefreshType.FULL;

@@ -340,7 +340,7 @@ class WebGPUBindingUtils {
 
 				const bindingData = backend.get( binding );
 
-				_bindGroupDescriptor.entries.push( { binding: bindingPoint, resource: { buffer: bindingData.buffer } } );
+				_bindGroupDescriptor.entries.push( { binding: bindingPoint, resource: bindingData.bufferBinding !== undefined ? bindingData.bufferBinding : { buffer: bindingData.buffer } } );
 
 			} else if ( binding.isStorageBuffer ) {
 

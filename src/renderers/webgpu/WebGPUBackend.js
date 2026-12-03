@@ -56,6 +56,225 @@ const _iwsdkDefaultClearValue = Object.freeze( { r: 0, g: 0, b: 0, a: 1 } );
 const _iwsdkLoadConfig = Object.freeze( { loadOp: GPULoadOp.Load } );
 
 /**
+ * A chunk of the uniform arena (IWSDK perf): one GPU buffer, its CPU copy and the dirty state of its slots (in units
+ * of the slot alignment).
+ *
+ * @private
+ */
+class UniformArenaChunk {
+
+	constructor( device, size, alignment, index ) {
+
+		this.buffer = device.createBuffer( { label: 'uniformArena' + index, size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST } );
+		this.data = new ArrayBuffer( size );
+		this.size = size;
+		this.top = 0;
+		this.dirty = new Uint8Array( size / alignment );
+		this.dirtyMin = - 1;
+		this.dirtyMax = - 1;
+
+	}
+
+}
+
+/**
+ * The uniform arena of the WebGPU backend (IWSDK perf, group `arena`): uniform groups live in aligned slots of a few
+ * large GPU buffers and their dirty slots are written with one writeBuffer() per chunk before the next queue submit.
+ *
+ * @private
+ */
+class UniformArena {
+
+	constructor( device ) {
+
+		this.device = device;
+		this.alignment = Math.max( 16, device.limits.minUniformBufferOffsetAlignment );
+		this.chunks = [];
+		this.dirtyChunks = [];
+		this.freeSlots = new Map(); // slot size in bytes -> released slots
+		this.nextChunkSize = 256 * 1024;
+		this.maxSlotSize = 16 * 1024;
+		this.mergeGap = 16; // runs of dirty slots closer than this many alignment units are written together
+		this.writes = 0; // writeBuffer() calls (statistics)
+		this.flushes = 0;
+
+	}
+
+	/**
+	 * Returns a slot for a uniform group of the given byte length, or `null` if the group does not fit in a slot.
+	 *
+	 * @param {number} byteLength - The byte length.
+	 * @return {?Object} The slot: `{ chunk, offset, size }`.
+	 */
+	allocate( byteLength ) {
+
+		const alignment = this.alignment;
+		const size = Math.ceil( byteLength / alignment ) * alignment;
+
+		if ( size > this.maxSlotSize || size === 0 ) return null;
+
+		const free = this.freeSlots.get( size );
+
+		if ( free !== undefined && free.length > 0 ) {
+
+			const slot = free.pop();
+
+			slot.reused = true;
+
+			return slot;
+
+		}
+
+		let chunk = this.chunks.length > 0 ? this.chunks[ this.chunks.length - 1 ] : null;
+
+		if ( chunk === null || chunk.top + size > chunk.size ) {
+
+			chunk = new UniformArenaChunk( this.device, this.nextChunkSize, alignment, this.chunks.length );
+			this.chunks.push( chunk );
+			this.nextChunkSize = Math.min( this.nextChunkSize * 2, 4 * 1024 * 1024 );
+
+		}
+
+		const slot = { chunk, offset: chunk.top, size, reused: false };
+
+		chunk.top += size;
+
+		return slot;
+
+	}
+
+	/**
+	 * Returns a slot to the arena.
+	 *
+	 * @param {Object} slot - The slot.
+	 */
+	release( slot ) {
+
+		let free = this.freeSlots.get( slot.size );
+
+		if ( free === undefined ) {
+
+			free = [];
+			this.freeSlots.set( slot.size, free );
+
+		}
+
+		free.push( slot );
+
+	}
+
+	/**
+	 * Marks bytes of a slot as changed: they are written to the GPU before the next queue submit.
+	 *
+	 * @param {Object} slot - The slot.
+	 * @param {number} start - The first changed byte, relative to the slot.
+	 * @param {number} end - The end of the changed bytes (exclusive), relative to the slot.
+	 */
+	markDirty( slot, start, end ) {
+
+		const chunk = slot.chunk;
+		const alignment = this.alignment;
+		const first = ( slot.offset + start ) / alignment | 0;
+		const last = Math.ceil( ( slot.offset + end ) / alignment ) - 1;
+		const dirty = chunk.dirty;
+
+		for ( let i = first; i <= last; i ++ ) dirty[ i ] = 1;
+
+		if ( chunk.dirtyMin === - 1 ) {
+
+			chunk.dirtyMin = first;
+			chunk.dirtyMax = last;
+
+			this.dirtyChunks.push( chunk );
+
+		} else {
+
+			if ( first < chunk.dirtyMin ) chunk.dirtyMin = first;
+			if ( last > chunk.dirtyMax ) chunk.dirtyMax = last;
+
+		}
+
+	}
+
+	/**
+	 * Writes the dirty slots of every chunk to the GPU: one writeBuffer() per run of dirty slots, runs that are closer
+	 * than `mergeGap` units merged.
+	 */
+	flush() {
+
+		const dirtyChunks = this.dirtyChunks;
+
+		if ( dirtyChunks.length === 0 ) return;
+
+		const queue = this.device.queue;
+		const alignment = this.alignment;
+		const mergeGap = this.mergeGap;
+
+		for ( let c = 0; c < dirtyChunks.length; c ++ ) {
+
+			const chunk = dirtyChunks[ c ];
+			const dirty = chunk.dirty;
+			const max = chunk.dirtyMax;
+
+			let runStart = - 1;
+			let runEnd = - 1;
+
+			for ( let i = chunk.dirtyMin; i <= max; i ++ ) {
+
+				if ( dirty[ i ] === 0 ) continue;
+
+				dirty[ i ] = 0;
+
+				if ( runStart === - 1 ) {
+
+					runStart = i;
+
+				} else if ( i - runEnd > mergeGap ) {
+
+					queue.writeBuffer( chunk.buffer, runStart * alignment, chunk.data, runStart * alignment, ( runEnd - runStart + 1 ) * alignment );
+					this.writes ++;
+
+					runStart = i;
+
+				}
+
+				runEnd = i;
+
+			}
+
+			if ( runStart !== - 1 ) {
+
+				queue.writeBuffer( chunk.buffer, runStart * alignment, chunk.data, runStart * alignment, ( runEnd - runStart + 1 ) * alignment );
+				this.writes ++;
+
+			}
+
+			chunk.dirtyMin = - 1;
+			chunk.dirtyMax = - 1;
+
+		}
+
+		dirtyChunks.length = 0;
+		this.flushes ++;
+
+	}
+
+	/**
+	 * Frees the GPU buffers.
+	 */
+	dispose() {
+
+		for ( const chunk of this.chunks ) chunk.buffer.destroy();
+
+		this.chunks.length = 0;
+		this.dirtyChunks.length = 0;
+		this.freeSlots.clear();
+
+	}
+
+}
+
+/**
  * A backend implementation targeting WebGPU.
  *
  * @private
@@ -3393,6 +3612,43 @@ class WebGPUBackend extends Backend {
 
 		const uniformBufferData = this.get( uniformBuffer );
 
+		if ( uniformBufferData.buffer === undefined && uniformBuffer.isUniformsGroup === true && this.renderer.iwsdkPerf.arena !== false ) {
+
+			// IWSDK perf: a slot of the uniform arena
+
+			const byteLength = uniformBuffer.byteLength;
+			const arena = this._getUniformArena();
+			const slot = arena.allocate( byteLength );
+
+			if ( slot !== null ) {
+
+				const view = new Float32Array( slot.chunk.data, slot.offset, byteLength / Float32Array.BYTES_PER_ELEMENT );
+				const previous = uniformBuffer._buffer;
+
+				// a new slot starts zeroed like a new GPU buffer; a reused one holds its previous owner's values
+
+				if ( slot.reused === true ) view.fill( 0 );
+
+				if ( previous !== null && previous !== undefined ) {
+
+					view.set( previous.length > view.length ? previous.subarray( 0, view.length ) : previous );
+
+				}
+
+				uniformBuffer._buffer = view;
+
+				uniformBufferData.buffer = slot.chunk.buffer;
+				uniformBufferData.bufferBinding = { buffer: slot.chunk.buffer, offset: slot.offset, size: byteLength };
+				uniformBufferData.arenaSlot = slot;
+
+				if ( slot.reused === true || ( previous !== null && previous !== undefined ) ) arena.markDirty( slot, 0, byteLength );
+
+				return;
+
+			}
+
+		}
+
 		if ( uniformBufferData.buffer === undefined ) {
 
 			const byteLength = uniformBuffer.byteLength;
@@ -3444,9 +3700,42 @@ class WebGPUBackend extends Backend {
 
 		const uniformBufferData = this.get( uniformBuffer );
 
-		uniformBufferData.buffer.destroy();
+		if ( uniformBufferData.arenaSlot !== undefined ) {
+
+			this._uniformArena.release( uniformBufferData.arenaSlot );
+
+		} else {
+
+			uniformBufferData.buffer.destroy();
+
+		}
 
 		this.delete( uniformBuffer );
+
+		uniformBuffer._backendData = null;
+
+	}
+
+	/**
+	 * Returns the uniform arena (IWSDK perf), created on first use. It writes its dirty slots before every queue
+	 * submit.
+	 *
+	 * @private
+	 * @return {UniformArena} The uniform arena.
+	 */
+	_getUniformArena() {
+
+		let arena = this._uniformArena;
+
+		if ( arena === undefined || arena === null ) {
+
+			arena = this._uniformArena = new UniformArena( this.device );
+			this._uniformArenaFlush = () => arena.flush();
+			this.utils.addBeforeSubmit( this._uniformArenaFlush );
+
+		}
+
+		return arena;
 
 	}
 
@@ -3484,6 +3773,45 @@ class WebGPUBackend extends Backend {
 	 *  @param {Buffer} binding - The buffer binding to update.
 	 */
 	updateBinding( binding ) {
+
+		let bindingData = binding._backendData;
+
+		if ( bindingData === null || bindingData === undefined ) bindingData = binding._backendData = this.get( binding );
+
+		const slot = bindingData.arenaSlot;
+
+		if ( slot !== undefined ) {
+
+			// IWSDK perf: mark the changed bytes of the arena slot, written before the next submit
+
+			const updateRanges = binding.updateRanges;
+			const bytesPerElement = binding.buffer.BYTES_PER_ELEMENT;
+
+			if ( updateRanges.length === 0 ) {
+
+				this._uniformArena.markDirty( slot, 0, bindingData.bufferBinding.size );
+
+			} else {
+
+				let start = Infinity;
+				let end = 0;
+
+				for ( let i = 0, l = updateRanges.length; i < l; i ++ ) {
+
+					const range = updateRanges[ i ];
+
+					if ( range.start < start ) start = range.start;
+					if ( range.start + range.count > end ) end = range.start + range.count;
+
+				}
+
+				this._uniformArena.markDirty( slot, start * bytesPerElement, end * bytesPerElement );
+
+			}
+
+			return;
+
+		}
 
 		this.bindingUtils.updateBinding( binding );
 
@@ -3925,6 +4253,14 @@ class WebGPUBackend extends Backend {
 
 		this.bindingUtils.dispose();
 		this.textureUtils.dispose();
+
+		if ( this._uniformArena !== undefined && this._uniformArena !== null ) {
+
+			this.utils.removeBeforeSubmit( this._uniformArenaFlush );
+			this._uniformArena.dispose();
+			this._uniformArena = null;
+
+		}
 
 		if ( this.occludedResolveCache ) {
 

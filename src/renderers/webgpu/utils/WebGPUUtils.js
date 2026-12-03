@@ -3,6 +3,9 @@ import { GPUIndexFormat, GPUPrimitiveTopology, GPUTextureFormat } from './WebGPU
 
 const _commandList = [ null ];
 
+// IWSDK perf: callbacks run before every queue submit per device (the uniform arena writes its dirty slots)
+const _beforeSubmit = new WeakMap();
+
 /**
  * A WebGPU backend utility module with common helpers.
  *
@@ -32,6 +35,47 @@ class WebGPUUtils {
 		 * @default null
 		 */
 		this._preferredCanvasFormat = null;
+
+	}
+
+	/**
+	 * Registers a callback that runs before every queue submit of the backend's device (IWSDK perf).
+	 *
+	 * @param {Function} callback - The callback.
+	 */
+	addBeforeSubmit( callback ) {
+
+		const device = this.backend.device;
+
+		let callbacks = _beforeSubmit.get( device );
+
+		if ( callbacks === undefined ) {
+
+			callbacks = [];
+			_beforeSubmit.set( device, callbacks );
+
+		}
+
+		callbacks.push( callback );
+
+	}
+
+	/**
+	 * Removes a callback registered with `addBeforeSubmit()` (IWSDK perf).
+	 *
+	 * @param {Function} callback - The callback.
+	 */
+	removeBeforeSubmit( callback ) {
+
+		const callbacks = _beforeSubmit.get( this.backend.device );
+
+		if ( callbacks !== undefined ) {
+
+			const index = callbacks.indexOf( callback );
+
+			if ( index !== - 1 ) callbacks.splice( index, 1 );
+
+		}
 
 	}
 
@@ -321,6 +365,14 @@ class WebGPUUtils {
  * @param {GPUCommandBuffer} command - The command buffer to submit.
  */
 export function submit( device, command ) {
+
+	const beforeSubmit = _beforeSubmit.get( device );
+
+	if ( beforeSubmit !== undefined ) {
+
+		for ( let i = 0; i < beforeSubmit.length; i ++ ) beforeSubmit[ i ]();
+
+	}
 
 	_commandList[ 0 ] = command;
 

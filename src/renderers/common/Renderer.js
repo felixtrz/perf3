@@ -44,6 +44,13 @@ const _vector4 = /*@__PURE__*/ new Vector4();
 
 const _shadowSide = { [ FrontSide ]: BackSide, [ BackSide ]: FrontSide, [ DoubleSide ]: DoubleSide };
 
+// IWSDK perf: refresh types of render objects that refresh from their refresh plan (see Bindings.getRefreshPlan()):
+// only the world matrix changed / nothing the observer tracks changed (node materials), each also with the shared
+// refresh of the first render object of the observer in a render
+const _TRANSFORM_REFRESH = 3; // 4: partial refresh, handled by the range checks below
+const _SHARED_TRANSFORM_REFRESH = 5;
+const _SHARED_PARTIAL_REFRESH = 6;
+
 // IWSDK perf hunk groups, all on by default. globalThis.__iwsdkPerf seeds them when a renderer is constructed:
 // `false` turns every group off (three's original code paths), an object sets single groups ({ observer: false });
 // the observer group also takes 'verify' (fast and original change detection side by side, misses are reported;
@@ -4111,6 +4118,9 @@ class Renderer {
 
 		if ( refreshType === RenderObjectRefreshType.FULL ) {
 
+			const verifyPending = renderObject._verifyPending;
+			const verifySnapshot = verifyPending !== null && verifyPending !== undefined ? this._bindings.verifySnapshot( renderObject ) : null;
+
 			this._nodes.updateBefore( renderObject );
 
 			this._geometries.updateForRender( renderObject );
@@ -4118,12 +4128,57 @@ class Renderer {
 			this._nodes.updateForRender( renderObject );
 			this._bindings.updateForRender( renderObject );
 
+			if ( verifySnapshot !== null ) {
+
+				this._bindings.verifyCompare( renderObject, verifySnapshot, 'refresh' );
+
+				renderObject._verifyPending = null;
+
+			}
+
 		} else if ( refreshType === RenderObjectRefreshType.SHARED ) {
 
 			this._nodes.updateBefore( renderObject );
 
 			this._nodes.updateForRender( renderObject );
 			this._bindings.updateSharedForRender( renderObject );
+
+		} else if ( refreshType >= _TRANSFORM_REFRESH && refreshType <= _SHARED_PARTIAL_REFRESH ) {
+
+			// IWSDK perf: only the world matrix / nothing the observer tracks changed (see Bindings.getRefreshPlan()),
+			// with or without the shared refresh
+
+			const plan = this._bindings.getRefreshPlan( renderObject );
+			const shared = refreshType >= _SHARED_TRANSFORM_REFRESH;
+
+			// updateBefore nodes run before the texture check: they can swap the texture of a texture node
+			// (EnvironmentNode/PMREMNode put a new PMREM texture into theirs when the environment changes)
+
+			if ( plan === false || shared === true || plan.updateBefore === true ) this._nodes.updateBefore( renderObject );
+
+			if ( plan === false || this._bindings.planTexturesChanged( plan ) ) {
+
+				this._geometries.updateForRender( renderObject );
+
+				this._nodes.updateForRender( renderObject );
+				this._bindings.updateForRender( renderObject );
+
+			} else {
+
+				if ( plan.attributes === null || plan.attributes !== renderObject.attributes ) this._geometries.updateForRender( renderObject );
+
+				if ( shared === true ) {
+
+					this._nodes.updateForRender( renderObject );
+					this._bindings.updateSharedForRender( renderObject );
+
+				}
+
+				this._bindings.refreshByPlan( renderObject, plan, refreshType === _TRANSFORM_REFRESH || refreshType === _SHARED_TRANSFORM_REFRESH, shared );
+
+				if ( this.iwsdkPerf.observer === 'verify' ) this._bindings.verifyRefreshByPlan( renderObject );
+
+			}
 
 		}
 

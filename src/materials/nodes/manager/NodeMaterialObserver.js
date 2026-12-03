@@ -145,6 +145,14 @@ const _fastGeometryCache = new WeakMap();
  */
 const _fastLights = { lightsNode: null, renderId: - 1, lightsData: null };
 
+// IWSDK perf: refresh types of render objects that refresh from their refresh plan (see Bindings.getRefreshPlan()):
+// only the world matrix changed / nothing the observer tracks changed (node materials), each also with the shared
+// refresh of the first render object of the observer in a render
+const _TRANSFORM_REFRESH = 3;
+const _PARTIAL_REFRESH = 4;
+const _SHARED_TRANSFORM_REFRESH = 5;
+const _SHARED_PARTIAL_REFRESH = 6;
+
 /**
  * Fast-path material checks (IWSDK perf), generated per refresh-property set of three's material classes: plain
  * property reads compared with the snapshot values (in `refreshUniforms` order). Returns `true` on a difference.
@@ -1825,13 +1833,18 @@ class NodeMaterialObserver {
 
 		const { object, material, geometry } = renderObject;
 
-		// world matrix
+		// world matrix: with the transform refresh, go on with the other checks (a transform refresh needs every
+		// other check to be unchanged)
+
+		let transformChanged = false;
 
 		if ( renderObjectData.worldMatrix.equals( object.matrixWorld ) !== true ) {
 
 			renderObjectData.worldMatrix.copy( object.matrixWorld );
 
-			return false;
+			if ( renderObject.renderer.iwsdkPerf.transform === false ) return false;
+
+			transformChanged = true;
 
 		}
 
@@ -2052,7 +2065,35 @@ class NodeMaterialObserver {
 
 		}
 
-		return true;
+		return transformChanged === true ? _TRANSFORM_REFRESH : true;
+
+	}
+
+	/**
+	 * Fast-path `needsRefresh()` (IWSDK perf): node materials with a refresh plan take the observer's checks and a
+	 * partial refresh where three refreshes them fully (see `Bindings.getRefreshPlan()`).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {NodeFrame} nodeFrame - The current node frame.
+	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
+	 */
+	_fastNeedsRefresh( renderObject, nodeFrame ) {
+
+		if ( this.hasNode !== true || this.hasAnimation === true || this.hasDynamicInstancing( renderObject.object ) ) return this._fastNeedsRefreshChecks( renderObject, nodeFrame, false );
+
+		const renderer = nodeFrame.renderer;
+
+		if ( renderer.iwsdkPerf.nodeMaterials === false || renderer._bindings.getRefreshPlan( renderObject ) === false ) return RenderObjectRefreshType.FULL;
+
+		const refreshType = this._fastNeedsRefreshChecks( renderObject, nodeFrame, true );
+
+		// nothing tracked changed: partial refresh (with the shared refresh of the observer's first render object)
+
+		if ( refreshType === RenderObjectRefreshType.SHARED ) return _SHARED_PARTIAL_REFRESH;
+		if ( refreshType === RenderObjectRefreshType.NONE ) return _PARTIAL_REFRESH;
+
+		return refreshType;
 
 	}
 
@@ -2064,11 +2105,11 @@ class NodeMaterialObserver {
 	 * @param {NodeFrame} nodeFrame - The current node frame.
 	 * @return {number} The refresh type, see {@link RenderObjectRefreshType}.
 	 */
-	_fastNeedsRefresh( renderObject, nodeFrame ) {
+	_fastNeedsRefreshChecks( renderObject, nodeFrame, nodePlan ) {
 
 		const renderObjectData = renderObject._observerData;
 
-		if ( this.hasNode || this.hasAnimation || this.hasDynamicInstancing( renderObject.object ) ) return RenderObjectRefreshType.FULL;
+		if ( ( this.hasNode && nodePlan !== true ) || this.hasAnimation || this.hasDynamicInstancing( renderObject.object ) ) return RenderObjectRefreshType.FULL;
 
 		if ( renderObjectData === null || renderObjectData.observer !== this ) {
 
@@ -2122,9 +2163,19 @@ class NodeMaterialObserver {
 
 		const lightsData = this._getFastLights( renderObject.lightsNode, renderId );
 
-		if ( this._fastEquals( renderObject, renderObjectData, lightsData, renderId ) === false ) {
+		const equals = this._fastEquals( renderObject, renderObjectData, lightsData, renderId );
+
+		if ( equals === false ) {
 
 			refreshType = RenderObjectRefreshType.FULL;
+
+		} else if ( equals === _TRANSFORM_REFRESH ) {
+
+			// the first render object of the observer in a render also updates the shared groups
+
+			if ( refreshType === RenderObjectRefreshType.NONE ) refreshType = _TRANSFORM_REFRESH;
+			else if ( refreshType === RenderObjectRefreshType.SHARED ) refreshType = _SHARED_TRANSFORM_REFRESH;
+			else refreshType = RenderObjectRefreshType.FULL;
 
 		}
 
@@ -2151,6 +2202,30 @@ class NodeMaterialObserver {
 		const stats = perf.verifyStats || ( perf.verifyStats = { checks: 0, missed: 0, extra: 0, misses: [] } );
 
 		stats.checks ++;
+
+		if ( fast >= _TRANSFORM_REFRESH ) {
+
+			// the renderer checks the refresh against the full update (verifyStats.planMissed)
+
+			stats.planRefreshes = ( stats.planRefreshes || 0 ) + 1;
+
+			return fast;
+
+		}
+
+		if ( fast < original && original === RenderObjectRefreshType.FULL && renderObject._refreshPlan !== undefined ) {
+
+			// the renderer runs the full refresh and records a miss only if it changes a uniform or a texture binding
+			// of the render object: three's equals() also returns full refreshes that change nothing (it returns at
+			// the first difference, e.g. the world matrix, and reports a second change one render later; it snapshots
+			// textures at version 0, so it refreshes textured materials a second time), the fast path compares
+			// everything once the world matrix changed and snapshots the actual texture versions
+
+			renderObject._verifyPending = { renderId: nodeFrame.renderId, fast, original };
+
+			return original;
+
+		}
 
 		if ( fast < original ) {
 

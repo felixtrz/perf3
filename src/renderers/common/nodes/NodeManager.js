@@ -173,6 +173,44 @@ class NodeManager extends DataMap {
 	}
 
 	/**
+	 * Returns `true` if the given node is updated per object (IWSDK perf).
+	 *
+	 * @param {Node} node - The node.
+	 * @return {boolean} Whether the node is updated per object.
+	 */
+	isObjectUpdate( node ) {
+
+		return node.getUpdateType( this.nodeFrame ) === NodeUpdateType.OBJECT;
+
+	}
+
+	/**
+	 * Returns `true` if the given node is updated once per frame or render (IWSDK perf).
+	 *
+	 * @param {Node} node - The node.
+	 * @return {boolean} Whether the node is updated per frame or render.
+	 */
+	isFrameOrRenderUpdate( node ) {
+
+		const updateType = node.getUpdateType( this.nodeFrame );
+
+		return updateType === NodeUpdateType.FRAME || updateType === NodeUpdateType.RENDER;
+
+	}
+
+	/**
+	 * Returns `true` if the given node uses Node's default update reference, the node itself (IWSDK perf).
+	 *
+	 * @param {Node} node - The node.
+	 * @return {boolean} Whether the node uses the default update reference.
+	 */
+	hasDefaultUpdateReference( node ) {
+
+		return node.updateReference === renderGroup.updateReference;
+
+	}
+
+	/**
 	 * Returns the cache key for the given render object.
 	 *
 	 * @param {RenderObject} renderObject - The render object.

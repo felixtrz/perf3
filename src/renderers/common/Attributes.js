@@ -100,6 +100,18 @@ class Attributes extends DataMap {
 	}
 
 	/**
+	 * Returns `true` if `update()` uploads the given attribute on every call (dynamic draw usage) (IWSDK perf).
+	 *
+	 * @param {BufferAttribute|InterleavedBuffer} attribute - The attribute.
+	 * @return {boolean} Whether the attribute has dynamic draw usage.
+	 */
+	isDynamic( attribute ) {
+
+		return attribute.usage === DynamicDrawUsage;
+
+	}
+
+	/**
 	 * Updates the given attribute. This method creates attribute buffers
 	 * for new attributes and updates data for existing ones.
 	 *

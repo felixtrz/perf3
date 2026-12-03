@@ -35,6 +35,15 @@ class ModelNode extends Object3DNode {
 
 		super( scope );
 
+		/**
+		 * This flag can be used for type testing.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default true
+		 */
+		this.isModelNode = true;
+
 	}
 
 	/**
@@ -111,6 +120,9 @@ export const modelRadius = /*@__PURE__*/ nodeImmutable( ModelNode, ModelNode.RAD
  */
 export const modelNormalMatrix = /*@__PURE__*/ uniform( new Matrix3() ).onObjectUpdate( ( { object }, self ) => self.value.getNormalMatrix( object.matrixWorld ) );
 
+// IWSDK perf: derived from the world matrix only (refresh plans, see Bindings.getRefreshPlan())
+modelNormalMatrix._worldMatrixNode = true;
+
 /**
  * TSL object that represents the object's inverse world matrix.
  *
@@ -118,6 +130,9 @@ export const modelNormalMatrix = /*@__PURE__*/ uniform( new Matrix3() ).onObject
  * @type {UniformNode<mat4>}
  */
 export const modelWorldMatrixInverse = /*@__PURE__*/ uniform( new Matrix4() ).onObjectUpdate( ( { object }, self ) => self.value.copy( object.matrixWorld ).invert() );
+
+// IWSDK perf: derived from the world matrix only (refresh plans, see Bindings.getRefreshPlan())
+modelWorldMatrixInverse._worldMatrixNode = true;
 
 /**
  * TSL object that represents the object's model view matrix.

@@ -237,6 +237,454 @@ class Bindings extends DataMap {
 	}
 
 	/**
+	 * Returns the refresh plan of the given render object (IWSDK perf, groups `transform` and `nodeMaterials`), or
+	 * `false` if it takes full refreshes only: see `refreshByPlan()`.
+	 *
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Object|boolean} The plan.
+	 */
+	getRefreshPlan( renderObject ) {
+
+		let plan = renderObject._refreshPlan;
+
+		if ( plan === null ) plan = renderObject._refreshPlan = this._createRefreshPlan( renderObject );
+
+		return plan;
+
+	}
+
+	/**
+	 * Returns `true` if a texture or sampler binding of the plan that no tracked node feeds changed (texture or
+	 * texture version): its binding update would do something, so the render object needs a full refresh.
+	 *
+	 * @param {Object} plan - The refresh plan.
+	 * @return {boolean} Whether a binding of the plan changed.
+	 */
+	planTexturesChanged( plan ) {
+
+		const textures = plan.textures;
+
+		for ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+			const binding = textures[ i ];
+			const texture = binding.texture;
+
+			if ( texture === null || binding.textureNode.value !== texture || binding.version !== texture.version || texture.isStorageTexture === true ) return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * Transform or partial refresh of the given render object from its refresh plan (IWSDK perf): runs the update
+	 * nodes the observer does not track and the world-matrix nodes, and updates the uniforms of the render object's
+	 * non-shared groups that tracked nodes do not feed (with `transform === false`, not the world-matrix ones
+	 * either). The caller checks `planTexturesChanged()` first, runs updateBefore/updateAfter and the geometry
+	 * update, and does a full refresh instead if the render object has no plan.
+	 *
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {Object} plan - The render object's refresh plan.
+	 * @param {boolean} transform - Whether the world matrix changed.
+	 * @param {boolean} [nodesUpdated=false] - Whether all update nodes already ran (shared refresh).
+	 */
+	refreshByPlan( renderObject, plan, transform, nodesUpdated = false ) {
+
+		if ( nodesUpdated === false ) {
+
+			const nodeFrame = this.nodes.getNodeFrameForRender( renderObject );
+			const { nodes, once, types } = plan;
+
+			// frame/render nodes the node builder state's update plan (group `nodes`) knows to be up to date
+
+			const statePlan = renderObject.getNodeBuilderState()._updatePlan;
+			const skipOnce = statePlan !== null && statePlan !== undefined && statePlan.complete === true && statePlan.renderId === nodeFrame.renderId &&
+				statePlan.frameId === nodeFrame.frameId && statePlan.onceUpdates === nodeFrame.onceUpdates && this.backend.renderer.iwsdkPerf.nodes !== false;
+
+			for ( let i = 0, l = nodes.length; i < l; i ++ ) {
+
+				const node = nodes[ i ];
+				const kind = once[ i ];
+
+				if ( kind === 1 ) {
+
+					if ( skipOnce === true && node.updateType === types[ i ] ) continue;
+
+				} else if ( kind === 2 && node.updateType === types[ i ] ) {
+
+					// object node with the default update reference: updateNode() would call update()
+
+					node.update( nodeFrame );
+					continue;
+
+				}
+
+				nodeFrame.updateNode( node );
+
+			}
+
+		}
+
+		const groups = plan.groups;
+
+		for ( let g = 0, gl = groups.length; g < gl; g ++ ) {
+
+			const group = groups[ g ];
+			const binding = group.binding;
+			const uniforms = transform === true ? group.transformUniforms : group.uniforms;
+			const kinds = transform === true ? group.transformKinds : group.kinds;
+
+			let updated = false;
+
+			for ( let i = 0, l = uniforms.length; i < l; i ++ ) {
+
+				// the update method updateByType() would pick
+
+				const uniform = uniforms[ i ];
+
+				let changed;
+
+				switch ( kinds[ i ] ) {
+
+					case 6: changed = binding.updateMatrix4( uniform ); break;
+					case 5: changed = binding.updateMatrix3( uniform ); break;
+					case 2: changed = binding.updateVector3( uniform ); break;
+					case 4: changed = binding.updateColor( uniform ); break;
+					case 0: changed = binding.updateNumber( uniform ); break;
+					default: changed = binding.updateByType( uniform );
+
+				}
+
+				if ( changed === true ) updated = true;
+
+			}
+
+			if ( updated === true ) {
+
+				this.backend.updateBinding( binding );
+
+				binding.clearUpdateRanges();
+
+			}
+
+		}
+
+	}
+
+	/**
+	 * Checks a plan refresh against the full update (IWSDK perf, verify mode): runs the full node and binding update
+	 * and records every uniform group or texture binding it changed in `verifyStats.planMissed`.
+	 *
+	 * @param {RenderObject} renderObject - The render object (after `refreshByPlan()`).
+	 */
+	verifyRefreshByPlan( renderObject ) {
+
+		const snapshot = this.verifySnapshot( renderObject );
+
+		this.nodes.updateForRender( renderObject );
+		this.updateForRender( renderObject );
+
+		this.verifyCompare( renderObject, snapshot, 'plan' );
+
+	}
+
+	/**
+	 * Snapshot of a render object's non-shared uniform groups and texture bindings (IWSDK perf, verify mode).
+	 *
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Array} The snapshot.
+	 */
+	verifySnapshot( renderObject ) {
+
+		const snapshot = [];
+
+		for ( const bindGroup of renderObject.getBindings() ) {
+
+			for ( const binding of bindGroup.bindings ) {
+
+				if ( binding.isUniformsGroup === true && binding.groupNode.shared !== true ) snapshot.push( binding, binding.buffer.slice(), 0 );
+				else if ( binding.isSampledTexture === true ) snapshot.push( binding, binding.texture, binding.version );
+
+			}
+
+		}
+
+		// geometry: the attribute versions the attributes have uploaded
+
+		for ( const attribute of renderObject.getAttributes() ) {
+
+			const bufferAttribute = attribute.isInterleavedBufferAttribute === true ? attribute.data : attribute;
+
+			snapshot.push( bufferAttribute, null, this.attributes.get( bufferAttribute ).version );
+
+		}
+
+		return snapshot;
+
+	}
+
+	/**
+	 * Compares a render object's non-shared uniform groups and texture bindings with a snapshot taken before a full
+	 * update (IWSDK perf, verify mode): a difference is a refresh the fast path missed (`verifyStats.<kind>Missed`).
+	 *
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {Array} snapshot - The snapshot (`verifySnapshot()`).
+	 * @param {string} kind - 'plan' (after a transform/partial refresh) or 'refresh' (a weaker fast refresh).
+	 */
+	verifyCompare( renderObject, snapshot, kind ) {
+
+		const perf = this.backend.renderer.iwsdkPerf;
+		const stats = perf.verifyStats || ( perf.verifyStats = { checks: 0, missed: 0, extra: 0, misses: [] } );
+
+		stats[ kind + 'Checks' ] = ( stats[ kind + 'Checks' ] || 0 ) + 1;
+
+		let missed = false;
+
+		for ( let i = 0; i < snapshot.length && missed === false; i += 3 ) {
+
+			const binding = snapshot[ i ];
+			const before = snapshot[ i + 1 ];
+
+			if ( before === null ) {
+
+				// geometry attribute
+
+				if ( this.attributes.get( binding ).version !== snapshot[ i + 2 ] ) missed = true;
+
+			} else if ( binding.isUniformsGroup === true ) {
+
+				const buffer = binding.buffer;
+
+				for ( let j = 0; j < buffer.length; j ++ ) {
+
+					if ( buffer[ j ] !== before[ j ] && ! ( Number.isNaN( buffer[ j ] ) && Number.isNaN( before[ j ] ) ) ) {
+
+						missed = true;
+						break;
+
+					}
+
+				}
+
+			} else if ( binding.texture !== before || binding.version !== snapshot[ i + 2 ] ) {
+
+				missed = true;
+
+			}
+
+			if ( missed === true ) {
+
+				stats[ kind + 'Missed' ] = ( stats[ kind + 'Missed' ] || 0 ) + 1;
+				stats.missed ++;
+
+				if ( stats.misses.length < 50 ) {
+
+					stats.misses.push( {
+						kind,
+						object: renderObject.object.name || renderObject.object.type,
+						material: renderObject.material.name || renderObject.material.type,
+						binding: binding.name !== undefined ? binding.name : 'attribute'
+					} );
+
+				}
+
+			}
+
+		}
+
+	}
+
+	/**
+	 * Creates the refresh plan of a render object (IWSDK perf), or returns `false` if the render object takes full
+	 * refreshes only (other non-shared bindings than uniform groups, textures and samplers; skinned meshes).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {Object|boolean} The plan.
+	 */
+	_createRefreshPlan( renderObject ) {
+
+		const nodeBuilderState = renderObject.getNodeBuilderState();
+		const monitor = renderObject.getMonitor();
+
+		if ( monitor.hasAnimation === true ) return false;
+
+		let refreshProperties = monitor._refreshPropertySet;
+
+		if ( refreshProperties === undefined ) refreshProperties = monitor._refreshPropertySet = new Set( monitor.refreshUniforms );
+
+		// update nodes: tracked ones (MaterialReferenceNodes of monitored properties of the render object's own
+		// material) are skipped, world-matrix ones run and feed the transform uniforms, all others run
+
+		const updateNodes = nodeBuilderState.updateNodes;
+		const tracked = new Set();
+		const worldMatrixTargets = new Set();
+
+		for ( const node of updateNodes ) {
+
+			if ( node.isMaterialReferenceNode === true && node.material === null && node.node !== null && node.properties.length > 0 &&
+				refreshProperties.has( node.properties[ 0 ] ) && this.nodes.isObjectUpdate( node ) ) {
+
+				tracked.add( node );
+
+			}
+
+		}
+
+		const trackedTargets = new Set();
+		const derivedNodes = [];
+
+		for ( const node of tracked ) {
+
+			const target = node.node;
+
+			trackedTargets.add( target );
+
+			if ( target.isTextureNode === true ) {
+
+				// the texture matrix and flipY uniforms read the texture node's value (set by the reference)
+
+				const base = typeof target.getBase === 'function' ? target.getBase() : target;
+
+				for ( const derived of [ base._matrixUniform, base._flipYUniform, target._matrixUniform, target._flipYUniform ] ) {
+
+					if ( derived !== null && derived !== undefined ) derivedNodes.push( derived );
+
+				}
+
+			}
+
+		}
+
+		for ( const derived of derivedNodes ) {
+
+			tracked.add( derived );
+			trackedTargets.add( derived );
+
+		}
+
+		const nodes = [];
+		const once = [];
+		const types = [];
+
+		for ( const node of updateNodes ) {
+
+			if ( tracked.has( node ) ) continue;
+
+			nodes.push( node );
+
+			// frame/render nodes with the default update reference: skippable when up to date (see refreshByPlan())
+
+			const updateType = node.getUpdateType( this.nodes.nodeFrame );
+
+			// 1: frame/render node with the default update reference, skippable when up to date; 2: object node with
+			// the default update reference, updated directly (see refreshByPlan())
+
+			const defaultReference = this.nodes.hasDefaultUpdateReference( node ) && updateType === node.updateType;
+
+			once.push( defaultReference === false ? 0 : this.nodes.isFrameOrRenderUpdate( node ) ? 1 : this.nodes.isObjectUpdate( node ) ? 2 : 0 );
+			types.push( updateType );
+
+			if ( this.nodes.isObjectUpdate( node ) && this.nodes.hasDefaultUpdateReference( node ) ) {
+
+				if ( node.isModelNode === true && ( node.scope === 'worldMatrix' || node.scope === 'position' || node.scope === 'scale' ) ) worldMatrixTargets.add( node.uniformNode );
+				else if ( node._worldMatrixNode === true ) worldMatrixTargets.add( node );
+
+			}
+
+		}
+
+		// non-shared bindings: uniforms (tracked: skipped, world-matrix: transform refreshes only, others: always),
+		// textures and samplers (tracked: skipped, others: must keep texture and version)
+
+		const groups = [];
+		const textures = [];
+
+		for ( const bindGroup of renderObject.getBindings() ) {
+
+			if ( bindGroup.bindings.length === 0 || bindGroup.bindings[ 0 ].groupNode.shared === true ) continue;
+
+			for ( const binding of bindGroup.bindings ) {
+
+				if ( binding.isUniformsGroup === true ) {
+
+					const uniforms = [];
+					const transformUniforms = [];
+
+					for ( const uniform of binding.uniforms ) {
+
+						const source = uniform.nodeUniform !== undefined ? uniform.nodeUniform.node : null;
+
+						if ( trackedTargets.has( source ) ) continue;
+
+						transformUniforms.push( uniform );
+
+						if ( worldMatrixTargets.has( source ) === false ) uniforms.push( uniform );
+
+					}
+
+					// the update method of each uniform (the type checks of updateByType(), in its order)
+
+					const kindOf = ( uniform ) => uniform.isNumberUniform ? 0 : uniform.isVector2Uniform ? 1 : uniform.isVector3Uniform ? 2 :
+						uniform.isVector4Uniform ? 3 : uniform.isColorUniform ? 4 : uniform.isMatrix3Uniform ? 5 : uniform.isMatrix4Uniform ? 6 : 7;
+
+					if ( transformUniforms.length > 0 ) {
+
+						groups.push( { binding, uniforms, transformUniforms, kinds: new Uint8Array( uniforms.map( kindOf ) ), transformKinds: new Uint8Array( transformUniforms.map( kindOf ) ) } );
+
+					}
+
+				} else if ( binding.isSampledTexture === true || binding.isSampler === true ) {
+
+					if ( binding.textureNode === undefined || binding.textureNode === null ) return false;
+
+					if ( trackedTargets.has( binding.textureNode ) === false ) textures.push( binding );
+
+				} else {
+
+					return false;
+
+				}
+
+			}
+
+		}
+
+		// geometry: the observer compares the geometry's attributes and versions; the geometry update also uploads
+		// attributes with dynamic usage (every call) and node attributes, which then stay with it
+
+		const geometry = renderObject.geometry;
+		const attributes = renderObject.getAttributes();
+
+		let staticGeometry = renderObject._objectAttributeNodes !== undefined && renderObject._objectAttributeNodes.length === 0;
+
+		for ( let i = 0; i < attributes.length && staticGeometry; i ++ ) {
+
+			const attribute = attributes[ i ];
+			const bufferAttribute = attribute.isInterleavedBufferAttribute === true ? attribute.data : attribute;
+
+			if ( this.attributes.isDynamic( bufferAttribute ) || attribute.isStorageBufferAttribute === true || attribute.isStorageInstancedBufferAttribute === true ) staticGeometry = false;
+
+		}
+
+		if ( geometry.index !== null && this.attributes.isDynamic( geometry.index ) ) staticGeometry = false;
+		if ( geometry.indirect !== null && geometry.indirect !== undefined ) staticGeometry = false;
+
+		return {
+			nodes,
+			once: new Uint8Array( once ),
+			types,
+			groups,
+			textures,
+			attributes: staticGeometry ? attributes : null, // the attributes found static (the observer compares them)
+			updateBefore: nodeBuilderState.updateBeforeNodes.length > 0,
+			updateAfter: nodeBuilderState.updateAfterNodes.length > 0
+		};
+
+	}
+
+	/**
 	 * Updates only the shared uniform buffers of the given render object.
 	 *
 	 * @param {RenderObject} renderObject - The render object.

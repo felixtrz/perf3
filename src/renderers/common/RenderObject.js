@@ -356,6 +356,26 @@ class RenderObject {
 		this._observerData = null;
 
 		/**
+		 * The refresh plan of this render object (IWSDK perf, see `Bindings.getRefreshPlan()`): `null` until
+		 * computed, `false` if the render object takes full refreshes only.
+		 *
+		 * @private
+		 * @type {?(Object|boolean)}
+		 * @default null
+		 */
+		this._refreshPlan = null;
+
+		/**
+		 * A full refresh the observer's verify mode wants checked: the fast path returned a weaker refresh (IWSDK
+		 * perf, see `Bindings.verifySnapshot()`).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._verifyPending = null;
+
+		/**
 		 * The chain map (pass) this render object is registered in (IWSDK perf: the render object lookup scans the
 		 * render objects of a 3D object instead of walking the chain map).
 		 *

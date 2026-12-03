@@ -160,6 +160,11 @@ class Bindings extends DataMap {
 
 		for ( const binding of bindGroup.bindings ) {
 
+			// the visibility is part of the bind group layout: a buffer read by the vertex stage of one material and
+			// by the fragment stage of another (an array camera's matrices) needs a bind group of its own for each
+
+			cacheKeyString += binding.visibility + ':';
+
 			if ( binding.isNodeUniformsGroup ) {
 
 				binding.uniforms.sort( ( a, b ) => a.nodeUniform.node.id - b.nodeUniform.node.id );

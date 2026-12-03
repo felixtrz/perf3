@@ -618,6 +618,14 @@ class WebGLBackend extends Backend {
 
 			state.setScissorTest( previousContext.scissor );
 
+			const previousRenderTarget = previousContext.renderTarget;
+
+			if ( previousContext.textures !== null && previousContext.depth === true && previousRenderTarget !== null && previousRenderTarget.samples > 0 && this._useMultisampledExtension( previousRenderTarget ) ) {
+
+				this.clear( false, true, previousContext.stencil, previousContext, false, false );
+
+			}
+
 		}
 
 		this.prepareTimestampBuffer( TimestampQuery.RENDER, this.getTimestampUID( renderContext ) );

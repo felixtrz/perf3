@@ -214,6 +214,31 @@ class WebGPUBindingUtils {
 			const isTyped = isTypedArray( array );
 			const byteOffsetFactor = isTyped ? 1 : array.BYTES_PER_ELEMENT;
 
+			if ( updateRanges.length > 1 && binding.isUniformsGroup === true && backend.renderer.iwsdkPerf.uniforms !== false ) {
+
+				// IWSDK perf: one write from the first to the last changed element (the elements in between hold what the
+				// GPU buffer holds)
+
+				let first = Infinity;
+				let last = 0;
+
+				for ( let i = 0, l = updateRanges.length; i < l; i ++ ) {
+
+					const range = updateRanges[ i ];
+
+					if ( range.start < first ) first = range.start;
+					if ( range.start + range.count > last ) last = range.start + range.count;
+
+				}
+
+				const dataOffset = first * byteOffsetFactor;
+
+				device.queue.writeBuffer( buffer, dataOffset * ( isTyped ? array.BYTES_PER_ELEMENT : 1 ), array, dataOffset, ( last - first ) * byteOffsetFactor );
+
+				return;
+
+			}
+
 			// Update ranges arrive sorted and non-overlapping which makes
 			// it easy to merge contiguous ranges.
 

@@ -2067,6 +2067,30 @@ class WebGLBackend extends Backend {
 
 				gl.bufferData( gl.UNIFORM_BUFFER, array, gl.DYNAMIC_DRAW );
 
+			} else if ( updateRanges.length > 1 && binding.isUniformsGroup === true && this.renderer.iwsdkPerf.uniforms !== false ) {
+
+				// IWSDK perf: one write from the first to the last changed element (the elements in between hold what the
+				// GPU buffer holds)
+
+				const isTyped = isTypedArray( array );
+				const byteOffsetFactor = isTyped ? 1 : array.BYTES_PER_ELEMENT;
+
+				let first = Infinity;
+				let last = 0;
+
+				for ( let i = 0, l = updateRanges.length; i < l; i ++ ) {
+
+					const range = updateRanges[ i ];
+
+					if ( range.start < first ) first = range.start;
+					if ( range.start + range.count > last ) last = range.start + range.count;
+
+				}
+
+				const dataOffset = first * byteOffsetFactor;
+
+				gl.bufferSubData( gl.UNIFORM_BUFFER, dataOffset * ( isTyped ? array.BYTES_PER_ELEMENT : 1 ), array, dataOffset, ( last - first ) * byteOffsetFactor );
+
 			} else {
 
 				const isTyped = isTypedArray( array );

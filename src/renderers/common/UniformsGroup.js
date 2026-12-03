@@ -64,6 +64,22 @@ class UniformsGroup extends UniformBuffer {
 		 */
 		this._addedIndices = new Set();
 
+		/**
+		 * Cached integer views of the buffer (IWSDK perf).
+		 *
+		 * @private
+		 * @type {?Int32Array}
+		 * @default null
+		 */
+		this._int32View = null;
+
+		/**
+		 * @private
+		 * @type {?Uint32Array}
+		 * @default null
+		 */
+		this._uint32View = null;
+
 	}
 
 	/**
@@ -257,6 +273,36 @@ class UniformsGroup extends UniformBuffer {
 		super.release();
 
 		this._values = null;
+		this._int32View = null;
+		this._uint32View = null;
+
+	}
+
+	/**
+	 * Returns an integer view of the buffer (IWSDK perf): cached, and over the buffer's own byte range, which does
+	 * not start at 0 when the buffer is a slot of a uniform arena. For a buffer the group owns this is the view
+	 * `_getBufferForType()` created per call.
+	 *
+	 * @private
+	 * @param {Function} ArrayClass - `Int32Array` or `Uint32Array`.
+	 * @return {Int32Array|Uint32Array} The view.
+	 */
+	_getIntView( ArrayClass ) {
+
+		const buffer = this.buffer;
+
+		let view = ArrayClass === Int32Array ? this._int32View : this._uint32View;
+
+		if ( view === null || view.buffer !== buffer.buffer || view.byteOffset !== buffer.byteOffset || view.length !== buffer.length ) {
+
+			view = new ArrayClass( buffer.buffer, buffer.byteOffset, buffer.length );
+
+			if ( ArrayClass === Int32Array ) this._int32View = view;
+			else this._uint32View = view;
+
+		}
+
+		return view;
 
 	}
 
@@ -274,6 +320,8 @@ class UniformsGroup extends UniformBuffer {
 		clone._updateRanges = [];
 		clone._updateRangeCache = new Map();
 		clone._addedIndices = new Set();
+		clone._int32View = null;
+		clone._uint32View = null;
 
 		return clone;
 
@@ -539,8 +587,8 @@ class UniformsGroup extends UniformBuffer {
 	 */
 	_getBufferForType( type ) {
 
-		if ( type === 'int' || type === 'ivec2' || type === 'ivec3' || type === 'ivec4' ) return new Int32Array( this.buffer.buffer );
-		if ( type === 'uint' || type === 'uvec2' || type === 'uvec3' || type === 'uvec4' ) return new Uint32Array( this.buffer.buffer );
+		if ( type === 'int' || type === 'ivec2' || type === 'ivec3' || type === 'ivec4' ) return this._getIntView( Int32Array );
+		if ( type === 'uint' || type === 'uvec2' || type === 'uvec3' || type === 'uvec4' ) return this._getIntView( Uint32Array );
 		return this.buffer;
 
 	}

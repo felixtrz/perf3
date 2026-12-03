@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta charset="utf-8" />
+		<title>perf3 fork tests</title>
+		<script>
+
+			// perf flags must exist before three/webgpu is evaluated (renderers read them at construction)
+
+			const perf = new URLSearchParams( location.search ).get( 'perf' );
+
+			if ( perf === '0' ) globalThis.__iwsdkPerf = false;
+			else if ( perf === '1' ) globalThis.__iwsdkPerf = true;
+			else if ( perf !== null ) globalThis.__iwsdkPerf = perf.startsWith( '{' ) ? JSON.parse( perf ) : perf;
+
+		</script>
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "/three/build/three.module.js",
+					"three/webgpu": "/three/build/three.webgpu.js",
+					"three/tsl": "/three/build/three.tsl.js"
+				}
+			}
+		</script>
+	</head>
+	<body style="margin: 0; background: #111">
+		<script type="module" src="./cases.js"></script>
+	</body>
+</html>

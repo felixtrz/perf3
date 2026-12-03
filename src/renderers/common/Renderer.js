@@ -44,6 +44,34 @@ const _vector4 = /*@__PURE__*/ new Vector4();
 
 const _shadowSide = { [ FrontSide ]: BackSide, [ BackSide ]: FrontSide, [ DoubleSide ]: DoubleSide };
 
+// IWSDK perf hunk groups, all on by default. globalThis.__iwsdkPerf seeds them when a renderer is constructed:
+// `false` turns every group off (three's original code paths), an object sets single groups ({ observer: false });
+// the observer group also takes 'verify' (fast and original change detection side by side, misses are reported;
+// `'verify'` alone sets it with every other group on).
+
+const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transient', 'uniforms', 'arena', 'fixed', 'nodes', 'transform', 'nodeMaterials', 'draw' ];
+
+function _iwsdkPerfFlags() {
+
+	const flags = { verifyStats: null };
+	const config = globalThis.__iwsdkPerf;
+
+	for ( const group of _iwsdkPerfGroups ) {
+
+		let value = true;
+
+		if ( config === false ) value = false;
+		else if ( config === 'verify' && group === 'observer' ) value = 'verify';
+		else if ( config !== null && typeof config === 'object' && config[ group ] !== undefined ) value = config[ group ];
+
+		flags[ group ] = value;
+
+	}
+
+	return flags;
+
+}
+
 // The time in milliseconds an async compilation works before it yields to the main thread.
 const _compileYieldInterval = 8;
 
@@ -163,6 +191,14 @@ class Renderer {
 		 * @default true
 		 */
 		this.isRenderer = true;
+
+		/**
+		 * IWSDK perf hunk groups (kill switches for A/B measurements), see patches/README.md. Seeded from
+		 * `globalThis.__iwsdkPerf` at construction; change them before the first render.
+		 *
+		 * @type {Object}
+		 */
+		this.iwsdkPerf = _iwsdkPerfFlags();
 
 		//
 

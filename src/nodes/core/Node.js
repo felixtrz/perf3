@@ -734,6 +734,30 @@ class Node extends EventDispatcher {
 	}
 
 	/**
+	 * The part of `getCacheKey()` contributed by this node's children (IWSDK perf): `getCacheKey()` is
+	 * `hashArray( [ getChildrenCacheKey(), customCacheKey() ] )`.
+	 *
+	 * @param {boolean} [force=false] - When set to `true`, a recomputation of the children's cache keys is forced.
+	 * @param {Set<Node>} [ignores=null] - A set of nodes to ignore during the computation of the cache key.
+	 * @return {number} The children's part of the cache key.
+	 */
+	getChildrenCacheKey( force = false, ignores = null ) {
+
+		if ( ignores === null ) ignores = new Set();
+
+		const values = [];
+
+		for ( const { property, childNode } of this._getChildren( ignores ) ) {
+
+			values.push( hashString( property.slice( 0, - 4 ) ), childNode.getCacheKey( force, ignores ) );
+
+		}
+
+		return hashArray( values );
+
+	}
+
+	/**
 	 * Generate a custom cache key for this node.
 	 *
 	 * @return {number} The cache key of the node.

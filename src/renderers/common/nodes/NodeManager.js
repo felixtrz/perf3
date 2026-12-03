@@ -13,6 +13,7 @@ import { error, yieldToMain } from '../../../utils.js';
 
 const _chainKeys = [];
 const _cacheKeyValues = [];
+const _lightsKeyValues = [ 0, 0 ];
 
 // Dedicated uniform for output pass array layer selection
 // This is separate from cameraIndex to avoid the sharedUniformGroup complexity
@@ -110,6 +111,14 @@ class NodeManager extends DataMap {
 		 * @type {Object}
 		 */
 		this._cacheKeyMemo = { scene: null, lightsNode: null, callId: - 1, cacheKey: 0 };
+
+		/**
+		 * The children's part of the lights nodes' cache keys per lights node and version (IWSDK perf).
+		 *
+		 * @private
+		 * @type {WeakMap<LightsNode,Object>}
+		 */
+		this._lightsCacheKeys = new WeakMap();
 
 	}
 
@@ -725,6 +734,39 @@ class NodeManager extends DataMap {
 	}
 
 	/**
+	 * `lightsNode.getCacheKey( true )` without recomputing the children's keys while the lights node's version is
+	 * unchanged (IWSDK perf, group `fixed`). Same value; the lights node's cached key is updated like the forced call
+	 * does.
+	 *
+	 * @private
+	 * @param {LightsNode} lightsNode - The lights node.
+	 * @return {number} The cache key.
+	 */
+	_getLightsCacheKey( lightsNode ) {
+
+		let memo = this._lightsCacheKeys.get( lightsNode );
+
+		if ( memo === undefined || memo.version !== lightsNode.version ) {
+
+			memo = { version: lightsNode.version, childrenKey: lightsNode.getChildrenCacheKey( true ) };
+
+			this._lightsCacheKeys.set( lightsNode, memo );
+
+		}
+
+		_lightsKeyValues[ 0 ] = memo.childrenKey;
+		_lightsKeyValues[ 1 ] = lightsNode.customCacheKey();
+
+		const cacheKey = hashArray( _lightsKeyValues );
+
+		lightsNode._cacheKey = cacheKey;
+		lightsNode._cacheKeyVersion = lightsNode.version;
+
+		return cacheKey;
+
+	}
+
+	/**
 	 * Three's original `getCacheKey()`.
 	 *
 	 * @private
@@ -747,7 +789,7 @@ class NodeManager extends DataMap {
 
 			if ( this.renderer.lighting.enabled ) {
 
-				_cacheKeyValues.push( lightsNode.getCacheKey( true ) );
+				_cacheKeyValues.push( this.renderer.iwsdkPerf.fixed !== false ? this._getLightsCacheKey( lightsNode ) : lightsNode.getCacheKey( true ) );
 
 				_cacheKeyValues.push( this.renderer.shadowMap.enabled ? 1 : 0 );
 				_cacheKeyValues.push( this.renderer.shadowMap.type );

@@ -482,7 +482,9 @@ class XRManager extends EventDispatcher {
 
 		this._foveation = foveation;
 
-		if ( this._glProjLayer !== null ) {
+		// the projection layer of a WebGL (XRWebGLBinding) or WebGPU (XRGPUBinding) session
+
+		if ( this._glProjLayer !== null && this._glProjLayer.fixedFoveation !== undefined ) {
 
 			this._glProjLayer.fixedFoveation = foveation;
 
@@ -1244,7 +1246,6 @@ class XRManager extends EventDispatcher {
 
 				const attributes = gl.getContextAttributes();
 				await renderer.backend.makeXRCompatible();
-				this.setFoveation( this.getFoveation() );
 
 				if ( renderer.depth ) {
 
@@ -1332,7 +1333,6 @@ class XRManager extends EventDispatcher {
 
 				// fallback to XRWebGLLayer
 				await renderer.backend.makeXRCompatible();
-				this.setFoveation( this.getFoveation() );
 
 				const layerInit = {
 					antialias: renderer.currentSamples > 0,
@@ -1365,6 +1365,11 @@ class XRManager extends EventDispatcher {
 				this._referenceSpace = await session.requestReferenceSpace( this.getReferenceSpaceType() );
 
 			}
+
+			// the layer exists now (XRGPUBinding or XRWebGLBinding projection layer, or XRWebGLLayer): apply the
+			// foveation set before the session
+
+			this.setFoveation( this.getFoveation() );
 
 			//
 

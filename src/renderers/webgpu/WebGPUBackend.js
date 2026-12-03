@@ -46,6 +46,11 @@ const _textureDescriptor = new GPUTextureDescriptor();
 const _viewDescriptor = new GPUTextureViewDescriptor();
 const _extent3D = new GPUExtent3D();
 
+// IWSDK perf: clear value of attachments that are not cleared, load config of beginRender()
+
+const _iwsdkDefaultClearValue = Object.freeze( { r: 0, g: 0, b: 0, a: 1 } );
+const _iwsdkLoadConfig = Object.freeze( { loadOp: GPULoadOp.Load } );
+
 /**
  * A backend implementation targeting WebGPU.
  *
@@ -744,6 +749,291 @@ class WebGPUBackend extends Backend {
 	}
 
 	/**
+	 * Returns the cached render pass descriptor base of an external (XR) render target (IWSDK perf), or
+	 * `undefined` when the render context is not handled (more than one color attachment).
+	 *
+	 * @private
+	 * @param {RenderContext} renderContext - The render context.
+	 * @param {Object} renderTargetData - The backend data of the render target.
+	 * @return {Object|undefined} The descriptor base.
+	 */
+	_getExternalDescriptorBase( renderContext, renderTargetData ) {
+
+		const textures = renderContext.textures;
+
+		if ( textures.length !== 1 ) return undefined;
+
+		const textureData = this.get( textures[ 0 ] );
+
+		if ( textureData.externalTexture !== true ) return undefined;
+
+		const renderTarget = renderContext.renderTarget;
+		const colorTexture = textureData.texture;
+		const multiview = renderContext.multiview === true;
+		const viewDescriptors = textureData.xrViewDescriptors;
+		const camera = renderContext.camera;
+		const perView = multiview === false && !! viewDescriptors && camera !== null && camera.isArrayCamera === true;
+		const layer = renderContext.activeCubeFace;
+		const resolve = renderTarget.resolveColorBuffer === true;
+
+		// multisampled attachments are created and resized lazily, so get them before comparing
+
+		const msaa = multiview ? this._getExternalMSAAArrayTexture( renderContext, textureData, colorTexture.depthOrArrayLayers ) :
+			this._getExternalMSAATextures( renderContext, textureData, Math.max( viewDescriptors?.length || 0, layer + 1, 1 ) );
+
+		let depthTexture = null;
+		let depthMSAA = null;
+
+		if ( renderContext.depth ) {
+
+			const depthTextureData = this.get( renderContext.depthTexture );
+
+			depthTexture = depthTextureData.texture;
+			depthMSAA = ( multiview ? depthTextureData.msaaTexture : depthTextureData.msaaTextures?.[ layer ] ) || null;
+
+		}
+
+		// the entry of this attachment state
+
+		const entries = renderTargetData.externalPassEntries || ( renderTargetData.externalPassEntries = [] );
+
+		let entry = null;
+
+		for ( let i = 0; i < entries.length; i ++ ) {
+
+			const candidate = entries[ i ];
+
+			if ( candidate.msaa === msaa && candidate.depthTexture === depthTexture && candidate.depthMSAA === depthMSAA &&
+				candidate.depthTextureObject === renderContext.depthTexture && candidate.multiview === multiview && candidate.perView === perView &&
+				candidate.layer === layer && candidate.mipLevel === renderContext.activeMipmapLevel && candidate.resolve === resolve &&
+				candidate.depth === renderContext.depth && this._equalViewDescriptors( candidate.viewDescriptors, viewDescriptors ) ) {
+
+				entry = candidate;
+				break;
+
+			}
+
+		}
+
+		if ( entry === null ) {
+
+			entry = {
+				msaa, depthTexture, depthMSAA, depthTextureObject: renderContext.depthTexture, multiview, perView, layer,
+				mipLevel: renderContext.activeMipmapLevel, resolve, depth: renderContext.depth,
+				viewDescriptors: viewDescriptors ? viewDescriptors.map( ( descriptor ) => Object.assign( {}, descriptor ) ) : viewDescriptors,
+				msaaViews: [], depthView: null, bases: []
+			};
+
+			// multisampled color views
+
+			if ( multiview ) {
+
+				if ( msaa !== null ) {
+
+					_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+					_viewDescriptor.baseArrayLayer = 0;
+					_viewDescriptor.arrayLayerCount = colorTexture.depthOrArrayLayers;
+
+					entry.msaaViews.push( msaa.createView( _viewDescriptor ) );
+
+					_viewDescriptor.reset();
+
+				}
+
+			} else if ( msaa !== null ) {
+
+				if ( perView ) {
+
+					for ( let i = 0; i < viewDescriptors.length; i ++ ) entry.msaaViews.push( msaa[ i ].createView() );
+
+				} else {
+
+					entry.msaaViews.push( msaa[ layer ].createView() );
+
+				}
+
+			}
+
+			// depth view
+
+			if ( renderContext.depth ) {
+
+				const depthTextureObject = renderContext.depthTexture;
+
+				if ( multiview ) {
+
+					_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+					_viewDescriptor.baseArrayLayer = 0;
+					_viewDescriptor.arrayLayerCount = depthTextureObject.image.depth;
+
+					entry.depthView = depthMSAA !== null ? depthMSAA.createView( _viewDescriptor ) : depthTexture.createView( _viewDescriptor );
+
+				} else {
+
+					if ( depthTextureObject.isArrayTexture || depthTextureObject.isCubeTexture ) {
+
+						_viewDescriptor.dimension = GPUTextureViewDimension.TwoD;
+						_viewDescriptor.arrayLayerCount = 1;
+						_viewDescriptor.baseArrayLayer = layer;
+
+					}
+
+					entry.depthView = depthMSAA !== null ? depthMSAA.createView() : depthTexture.createView( _viewDescriptor );
+
+				}
+
+				_viewDescriptor.reset();
+
+			}
+
+			entries.push( entry );
+
+			if ( entries.length > 4 ) entries.shift();
+
+		}
+
+		// the descriptor of this XR color texture
+
+		const bases = entry.bases;
+
+		for ( let i = 0; i < bases.length; i ++ ) {
+
+			if ( bases[ i ].colorTexture === colorTexture ) return bases[ i ];
+
+		}
+
+		const colorAttachments = [];
+		const msaaViews = entry.msaaViews;
+
+		const addAttachment = ( textureView, msaaView ) => {
+
+			const attachment = new GPURenderPassColorAttachment();
+			attachment.view = msaaView !== undefined ? msaaView : textureView;
+			attachment.resolveTarget = msaaView !== undefined && resolve ? textureView : undefined;
+			attachment.depthSlice = undefined;
+			colorAttachments.push( attachment );
+
+		};
+
+		if ( multiview ) {
+
+			_viewDescriptor.dimension = GPUTextureViewDimension.TwoDArray;
+			_viewDescriptor.baseArrayLayer = 0;
+			_viewDescriptor.arrayLayerCount = colorTexture.depthOrArrayLayers;
+
+			addAttachment( colorTexture.createView( _viewDescriptor ), msaaViews[ 0 ] );
+
+			_viewDescriptor.reset();
+
+		} else if ( perView ) {
+
+			for ( let i = 0; i < viewDescriptors.length; i ++ ) addAttachment( colorTexture.createView( viewDescriptors[ i ] ), msaaViews[ i ] );
+
+		} else {
+
+			addAttachment( colorTexture.createView( { dimension: GPUTextureViewDimension.TwoD, baseArrayLayer: layer, arrayLayerCount: 1 } ), msaaViews[ 0 ] );
+
+		}
+
+		const base = {
+			colorTexture,
+			colorAttachments,
+			descriptor: new GPURenderPassDescriptor(),
+			viewCount: multiview ? renderTarget.depth : 1,
+			depthStencilAttachment: undefined
+		};
+
+		if ( entry.depthView !== null ) {
+
+			const depthStencilAttachment = new GPURenderPassDepthStencilAttachment();
+			depthStencilAttachment.view = entry.depthView;
+			base.depthStencilAttachment = depthStencilAttachment;
+
+		}
+
+		bases.push( base );
+
+		if ( bases.length > 4 ) bases.shift();
+
+		return base;
+
+	}
+
+	/**
+	 * Returns `true` if two lists of XR view descriptors are equal (IWSDK perf).
+	 *
+	 * @private
+	 * @param {?Array<Object>} a - The first list.
+	 * @param {?Array<Object>} b - The second list.
+	 * @return {boolean} Whether the lists are equal.
+	 */
+	_equalViewDescriptors( a, b ) {
+
+		if ( a === b ) return true;
+		if ( ! a || ! b || a.length !== b.length ) return false;
+
+		for ( let i = 0; i < a.length; i ++ ) {
+
+			const da = a[ i ];
+			const db = b[ i ];
+			let count = 0;
+
+			for ( const key in db ) {
+
+				if ( da[ key ] !== db[ key ] ) return false;
+				count ++;
+
+			}
+
+			for ( const _ in da ) count --; // eslint-disable-line no-unused-vars
+
+			if ( count !== 0 ) return false;
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Applies the dynamic part (load/store operations, clear values) to a render pass descriptor base and returns
+	 * its descriptor (IWSDK perf: the same steps as the end of `_getRenderPassDescriptor()`, without allocations).
+	 *
+	 * @private
+	 * @param {Object} descriptorBase - The descriptor base.
+	 * @param {Object} colorAttachmentsConfig - Configuration object for the color attachments.
+	 * @return {Object} The render pass descriptor.
+	 */
+	_applyDescriptorBase( descriptorBase, colorAttachmentsConfig ) {
+
+		const descriptor = descriptorBase.descriptor;
+
+		descriptor.reset();
+		descriptor.viewCount = descriptorBase.viewCount;
+
+		for ( let i = 0; i < descriptorBase.colorAttachments.length; i ++ ) {
+
+			const attachment = descriptorBase.colorAttachments[ i ];
+
+			attachment.loadOp = colorAttachmentsConfig.loadOp || GPULoadOp.Load;
+			attachment.storeOp = colorAttachmentsConfig.storeOp || GPUStoreOp.Store;
+			attachment.clearValue = i === 0 && colorAttachmentsConfig.clearValue ? colorAttachmentsConfig.clearValue : _iwsdkDefaultClearValue;
+
+			descriptor.colorAttachments.push( attachment );
+
+		}
+
+		if ( descriptorBase.depthStencilAttachment ) {
+
+			descriptor.depthStencilAttachment = descriptorBase.depthStencilAttachment;
+
+		}
+
+		return descriptor;
+
+	}
+
+	/**
 	 * Returns the render pass descriptor for the given render context.
 	 *
 	 * @private
@@ -756,6 +1046,14 @@ class WebGPUBackend extends Backend {
 		const renderTarget = renderContext.renderTarget;
 		const renderTargetData = this.get( renderTarget );
 		const hasExternalTexture = this._hasExternalTexture( renderContext );
+
+		if ( hasExternalTexture === true && this.renderer.iwsdkPerf.passDescriptor !== false ) {
+
+			const descriptorBase = this._getExternalDescriptorBase( renderContext, renderTargetData );
+
+			if ( descriptorBase !== undefined ) return this._applyDescriptorBase( descriptorBase, colorAttachmentsConfig );
+
+		}
 
 		let descriptors = renderTargetData.descriptors;
 
@@ -1048,7 +1346,7 @@ class WebGPUBackend extends Backend {
 
 		} else {
 
-			descriptor = this._getRenderPassDescriptor( renderContext, { loadOp: GPULoadOp.Load } );
+			descriptor = this._getRenderPassDescriptor( renderContext, this.renderer.iwsdkPerf.passDescriptor !== false ? _iwsdkLoadConfig : { loadOp: GPULoadOp.Load } );
 
 		}
 
@@ -1248,7 +1546,16 @@ class WebGPUBackend extends Backend {
 
 		renderContextData.descriptor = descriptor;
 		renderContextData.encoder = encoder;
-		renderContextData.renderBundles = [];
+
+		if ( this.renderer.iwsdkPerf.passDescriptor !== false && renderContextData.renderBundles !== undefined ) {
+
+			renderContextData.renderBundles.length = 0;
+
+		} else {
+
+			renderContextData.renderBundles = [];
+
+		}
 
 		this._resetRenderContextData( renderContextData );
 
@@ -1275,7 +1582,25 @@ class WebGPUBackend extends Backend {
 	 */
 	_resetRenderContextData( renderContextData ) {
 
-		renderContextData.currentSets = { attributes: {}, bindingGroups: [], pipeline: null, index: null };
+		const currentSets = renderContextData.currentSets;
+
+		if ( this.renderer.iwsdkPerf.passDescriptor !== false && currentSets !== undefined && currentSets !== null ) {
+
+			// reuse the state cache of the previous pass (IWSDK perf)
+
+			const attributes = currentSets.attributes;
+
+			for ( const key in attributes ) attributes[ key ] = undefined;
+
+			currentSets.bindingGroups.length = 0;
+			currentSets.pipeline = null;
+			currentSets.index = null;
+
+		} else {
+
+			renderContextData.currentSets = { attributes: {}, bindingGroups: [], pipeline: null, index: null };
+
+		}
 
 		if ( renderContextData.currentBlendColor === undefined ) renderContextData.currentBlendColor = new Color();
 

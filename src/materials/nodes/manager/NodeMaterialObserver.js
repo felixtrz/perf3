@@ -1759,8 +1759,11 @@ class NodeMaterialObserver {
 			environmentIntensity: 0,
 			environmentRotation: null,
 			environmentVersion: null,
-			lights: null
+			lights: null,
+			overrideValues: undefined // perf3-gl fix: see _overrideValuesChanged()
 		};
+
+		if ( renderObject._sourceMaterial !== null ) this._overrideValuesChanged( material, data );
 
 		if ( object.isInstancedMesh === true ) {
 
@@ -1829,6 +1832,46 @@ class NodeMaterialObserver {
 	 * @param {number} renderId - The current render ID.
 	 * @return {boolean} Whether the given render object is equal to its cached state or not.
 	 */
+	/**
+	 * Whether the values an override material takes from the source material of this render object
+	 * (`Renderer.renderObject()`) differ from the ones of its last check (perf3-gl fix); keeps the new ones.
+	 *
+	 * @private
+	 * @param {Material} material - The override material.
+	 * @param {Object} renderObjectData - The fast-path monitoring data of the render object.
+	 * @return {boolean} Whether they changed.
+	 */
+	_overrideValuesChanged( material, renderObjectData ) {
+
+		let v = renderObjectData.overrideValues;
+
+		if ( v === undefined ) {
+
+			v = renderObjectData.overrideValues = [];
+
+		} else if ( v[ 0 ] === material.alphaTest && v[ 1 ] === material.alphaMap && v[ 2 ] === material.side && v[ 3 ] === material.transparent &&
+			v[ 4 ] === material.positionNode && v[ 5 ] === material.colorNode && v[ 6 ] === material.depthNode && v[ 7 ] === material.displacementMap &&
+			v[ 8 ] === material.displacementScale && v[ 9 ] === material.displacementBias ) {
+
+			return false;
+
+		}
+
+		v[ 0 ] = material.alphaTest;
+		v[ 1 ] = material.alphaMap;
+		v[ 2 ] = material.side;
+		v[ 3 ] = material.transparent;
+		v[ 4 ] = material.positionNode;
+		v[ 5 ] = material.colorNode;
+		v[ 6 ] = material.depthNode;
+		v[ 7 ] = material.displacementMap;
+		v[ 8 ] = material.displacementScale;
+		v[ 9 ] = material.displacementBias;
+
+		return true;
+
+	}
+
 	_fastEquals( renderObject, renderObjectData, lightsData, renderId ) {
 
 		const { object, material, geometry } = renderObject;
@@ -1873,6 +1916,10 @@ class NodeMaterialObserver {
 			return false;
 
 		}
+
+		// perf3-gl fix: the per-object values of an override material (see Renderer.renderObject())
+
+		if ( renderObject._sourceMaterial !== null && this._overrideValuesChanged( material, renderObjectData ) === true ) return false;
 
 		const outputTargetData = this.getOutputTargetData( renderObjectData.outputTarget, renderObject.context );
 

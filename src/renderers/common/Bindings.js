@@ -778,6 +778,8 @@ class Bindings extends DataMap {
 
 					if ( binding.isUniformBuffer ) {
 
+						if ( binding.isUniformsGroup === true && binding.updateRanges.length === 0 ) binding._fastRanges = this.backend.renderer.iwsdkPerf.glUniforms !== false; // IWSDK perf (glUniforms)
+
 						this.backend.createUniformBuffer( binding );
 						this.info.createUniformBuffer( binding );
 

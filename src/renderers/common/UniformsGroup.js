@@ -65,6 +65,33 @@ class UniformsGroup extends UniformBuffer {
 		this._addedIndices = new Set();
 
 		/**
+		 * Update ranges by uniform index and the clear epoch they were added in (IWSDK perf, group `glUniforms`;
+		 * used when `_fastRanges` is `true`, set by `Bindings` when it creates the group's buffer).
+		 *
+		 * @private
+		 * @type {Array<{start: number, count: number}>}
+		 */
+		this._rangeByIndex = [];
+
+		/**
+		 * @private
+		 * @type {Array<number>}
+		 */
+		this._rangeEpochs = [];
+
+		/**
+		 * @private
+		 * @type {number}
+		 */
+		this._rangeEpoch = 1;
+
+		/**
+		 * @private
+		 * @type {boolean}
+		 */
+		this._fastRanges = false;
+
+		/**
 		 * Cached integer views of the buffer (IWSDK perf).
 		 *
 		 * @private
@@ -91,6 +118,34 @@ class UniformsGroup extends UniformBuffer {
 
 		const index = uniform.index;
 
+		if ( this._fastRanges === true ) {
+
+			// IWSDK perf (glUniforms)
+
+			const epochs = this._rangeEpochs;
+
+			if ( epochs[ index ] === this._rangeEpoch ) return;
+
+			epochs[ index ] = this._rangeEpoch;
+
+			let range = this._rangeByIndex[ index ];
+
+			if ( range === undefined ) {
+
+				range = { start: 0, count: 0 };
+				this._rangeByIndex[ index ] = range;
+
+			}
+
+			range.start = uniform.offset;
+			range.count = uniform.itemSize;
+
+			this.updateRanges.push( range );
+
+			return;
+
+		}
+
 		if ( this._addedIndices.has( index ) ) return;
 
 		let range = this._updateRangeCache.get( index );
@@ -114,6 +169,17 @@ class UniformsGroup extends UniformBuffer {
 	 * Clears all update ranges of this buffer.
 	 */
 	clearUpdateRanges() {
+
+		if ( this._fastRanges === true ) {
+
+			// IWSDK perf (glUniforms)
+
+			this._rangeEpoch ++;
+			this.updateRanges.length = 0;
+
+			return;
+
+		}
 
 		this._addedIndices.clear();
 
@@ -320,6 +386,10 @@ class UniformsGroup extends UniformBuffer {
 		clone._updateRanges = [];
 		clone._updateRangeCache = new Map();
 		clone._addedIndices = new Set();
+		clone._rangeByIndex = [];
+		clone._rangeEpochs = [];
+		clone._rangeEpoch = 1;
+		clone._fastRanges = false;
 		clone._int32View = null;
 		clone._uint32View = null;
 
@@ -359,9 +429,11 @@ class UniformsGroup extends UniformBuffer {
 		let updated = false;
 
 		const a = this.values;
-		const v = uniform.getValue();
+		let v = uniform.getValue();
 		const offset = uniform.offset;
 		const type = uniform.getType();
+
+		if ( typeof v === 'boolean' && this._fastRanges === true ) v = v === true ? 1 : 0; // IWSDK perf (glUniforms): keep the mirror's elements doubles
 
 		if ( a[ offset ] !== v ) {
 

@@ -762,7 +762,69 @@ class WebGLBackend extends Backend {
 		 */
 		this._drawBatch = 1;
 
+		/**
+		 * Shared GPU buffers of uniform array nodes (IWSDK perf, group `glSharedBuffers`): node -> entry
+		 * `{ bufferGPU, byteLength, words, refs }` (`words`: the buffer's contents as uploaded).
+		 *
+		 * @private
+		 * @type {?WeakMap<Node,Object>}
+		 */
+		this._sharedUniformBuffers = null;
+
 	}
+
+	/**
+	 * Writes a binding's data into its shared uniform buffer unless the buffer holds it already (IWSDK perf, group
+	 * `glSharedBuffers`): the whole data is compared with the buffer's CPU copy and uploaded whole if it differs
+	 * (bindings of one node may come from different builders: their update ranges say nothing about the buffer).
+	 *
+	 * @private
+	 * @param {Object} entry - The shared buffer.
+	 * @param {TypedArray} array - The binding's data.
+	 */
+	_writeSharedBuffer( entry, array ) {
+
+		let words = entry.source === array ? entry.sourceWords : null;
+
+		if ( words === null ) {
+
+			words = new Uint32Array( array.buffer, array.byteOffset, array.byteLength >> 2 );
+			entry.source = array;
+			entry.sourceWords = words;
+
+		}
+
+		const resized = array.byteLength !== entry.byteLength; // the node's array was replaced by one of another size
+
+		if ( resized === true ) {
+
+			entry.byteLength = array.byteLength;
+			entry.words = new Uint32Array( array.byteLength >> 2 );
+
+		}
+
+		const copy = entry.words;
+		const last = copy.length;
+
+		let i = 0;
+
+		if ( resized === false ) while ( i < last && copy[ i ] === words[ i ] ) i ++;
+
+		if ( i === last ) return;
+
+		for ( ; i < last; i ++ ) copy[ i ] = words[ i ];
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // the arena's pending draws read the old contents
+
+		const gl = this.gl;
+
+		gl.bindBuffer( gl.UNIFORM_BUFFER, entry.bufferGPU );
+
+		if ( resized === true ) gl.bufferData( gl.UNIFORM_BUFFER, array, gl.DYNAMIC_DRAW );
+		else gl.bufferSubData( gl.UNIFORM_BUFFER, 0, array );
+
+	}
+
 
 	/**
 	 * Uploads the arena's dirty data and replays the recorded draws (IWSDK perf, group `glArena`). Every entry point
@@ -965,6 +1027,8 @@ class WebGLBackend extends Backend {
 		this.utils = new WebGLUtils( this );
 
 		// IWSDK perf (group `glArena`): uniform arena and draw recorder
+
+		if ( renderer.iwsdkPerf.glSharedBuffers !== false ) this._sharedUniformBuffers = new WeakMap(); // IWSDK perf
 
 		if ( renderer.iwsdkPerf.glArena !== false ) {
 
@@ -2839,6 +2903,16 @@ class WebGLBackend extends Backend {
 
 			} else if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
 
+				// IWSDK perf (glSharedBuffers): nothing to upload if the shared buffer holds this data already
+
+				if ( map.sharedBuffer !== undefined ) {
+
+					this._writeSharedBuffer( map.sharedBuffer, binding.buffer );
+
+					continue;
+
+				}
+
 				if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 				const array = binding.buffer;
@@ -2911,6 +2985,18 @@ class WebGLBackend extends Backend {
 				// IWSDK perf (glArena): into the arena slot, uploaded before the next draw that reads it
 
 				this._writeArenaBinding( binding, bindingData );
+
+				return;
+
+			}
+
+			// IWSDK perf (glSharedBuffers): nothing to upload if the shared buffer holds this data already
+
+			const shared = bindingData.sharedBuffer;
+
+			if ( shared !== undefined ) {
+
+				this._writeSharedBuffer( shared, binding.buffer );
 
 				return;
 
@@ -3034,6 +3120,44 @@ class WebGLBackend extends Backend {
 
 		}
 
+		if ( uniformBufferData.bufferGPU === undefined && uniformBuffer.isNodeUniformBuffer === true && this._sharedUniformBuffers !== null ) {
+
+			// IWSDK perf (glSharedBuffers): one GPU buffer per uniform array node and byte length
+
+			const node = uniformBuffer.nodeUniform;
+			const array = uniformBuffer.buffer;
+
+			if ( node !== null && typeof node === 'object' && ArrayBuffer.isView( array ) && ( array.byteLength & 3 ) === 0 ) {
+
+				let entry = this._sharedUniformBuffers.get( node );
+
+				if ( entry === undefined || entry.byteLength !== array.byteLength ) {
+
+					if ( this._drawsDeferred === true ) this._flushDraws();
+
+					const gl = this.gl;
+
+					entry = { bufferGPU: gl.createBuffer(), byteLength: array.byteLength, words: new Uint32Array( array.byteLength >> 2 ), refs: 0, source: null, sourceWords: null, node };
+
+					gl.bindBuffer( gl.UNIFORM_BUFFER, entry.bufferGPU );
+					gl.bufferData( gl.UNIFORM_BUFFER, array.byteLength, gl.DYNAMIC_DRAW );
+
+					// a node with buffers of two sizes keeps sharing the newest one
+					this._sharedUniformBuffers.set( node, entry );
+
+				}
+
+				entry.refs ++;
+
+				uniformBufferData.sharedBuffer = entry;
+				uniformBufferData.bufferGPU = entry.bufferGPU;
+
+				return;
+
+			}
+
+		}
+
 		if ( uniformBufferData.bufferGPU === undefined ) {
 
 			if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
@@ -3075,6 +3199,30 @@ class WebGLBackend extends Backend {
 		}
 
 		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
+		const shared = uniformBufferData.sharedBuffer;
+
+		if ( shared !== undefined ) {
+
+			// IWSDK perf (glSharedBuffers): the buffer goes with its last binding
+
+			shared.refs --;
+
+			if ( shared.refs === 0 ) {
+
+				if ( this._sharedUniformBuffers.get( shared.node ) === shared ) this._sharedUniformBuffers.delete( shared.node );
+
+				this.gl.deleteBuffer( uniformBufferData.bufferGPU );
+
+			}
+
+			this.delete( uniformBuffer );
+
+			uniformBuffer._backendData = null;
+
+			return;
+
+		}
 
 		this.gl.deleteBuffer( uniformBufferData.bufferGPU );
 

@@ -124,6 +124,14 @@ class NodeBuilderState {
 		 */
 		this._updatePlan = null;
 
+		/**
+		 * The shadow nodes among the `updateBefore` nodes (perf3-gl `shadowsFirst`), collected on first use.
+		 *
+		 * @type {?Array<ShadowBaseNode>}
+		 * @default null
+		 */
+		this.shadowsFirstNodes = null;
+
 	}
 
 	/**

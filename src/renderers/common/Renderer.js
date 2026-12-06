@@ -44,6 +44,9 @@ const _vector4 = /*@__PURE__*/ new Vector4();
 
 const _shadowSide = { [ FrontSide ]: BackSide, [ BackSide ]: FrontSide, [ DoubleSide ]: DoubleSide };
 
+// perf3-gl `shadowsFirst`: chain keys of the render object lookups in Renderer._renderShadowsFirst().
+const _shadowsFirstKeys = [ null, null, null, null ];
+
 // IWSDK perf: refresh types of render objects that refresh from their refresh plan (see Bindings.getRefreshPlan()):
 // only the world matrix changed / nothing the observer tracks changed (node materials), each also with the shared
 // refresh of the first render object of the observer in a render
@@ -56,7 +59,9 @@ const _SHARED_PARTIAL_REFRESH = 6;
 // the observer group also takes 'verify' (fast and original change detection side by side, misses are reported;
 // `'verify'` alone sets it with every other group on).
 
-const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transient', 'uniforms', 'arena', 'fixed', 'nodes', 'transform', 'nodeMaterials', 'draw' ];
+const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transient', 'uniforms', 'arena', 'fixed', 'nodes', 'transform', 'nodeMaterials', 'draw',
+	// perf3-gl (IWSDK patches/perf3-gl)
+	'shadowsFirst' ];
 
 function _iwsdkPerfFlags() {
 
@@ -2260,6 +2265,11 @@ class Renderer {
 		//
 
 		renderContext.camera = camera;
+
+		// perf3-gl `shadowsFirst`: shadow maps before the pass on the WebGL 2 backend (see _renderShadowsFirst())
+
+		if ( this.iwsdkPerf.shadowsFirst === true && this.backend.isWebGLBackend === true ) this._renderShadowsFirst( renderList, sceneRef, camera, renderContext );
+
 		this.backend.beginRender( renderContext );
 
 		// process render lists
@@ -2313,6 +2323,123 @@ class Renderer {
 		//
 
 		return renderContext;
+
+	}
+
+	/**
+	 * Renders the shadow maps the shadow receivers of a pass sample before the pass begins (IWSDK perf, perf3-gl group
+	 * `shadowsFirst`, WebGL 2 backend).
+	 *
+	 * A shadow node renders its map in `updateBefore()` of the first receiver drawn in a render, so the shadow pass is
+	 * nested in the receiver's pass. The WebGPU backend records a nested pass into its own command encoder, which is
+	 * submitted before the outer pass; the WebGL 2 backend runs it inline and splits the outer pass: on a tiled GPU the
+	 * rest of the pass becomes a second render pass that loads the color drawn so far (on Quest also without fixed
+	 * foveation), and the backend clears the depth of a multisampled render-to-texture target (the XR target) when it
+	 * is bound again, so draws made before the nested pass lose their depth. WebGLRenderer renders every shadow map
+	 * before the pass.
+	 *
+	 * The shadow nodes come from the render objects that the pass's shadow receivers drew with in earlier renders
+	 * (their node builder states), and each goes through the node frame call the receivers make (`updateBeforeNode()`,
+	 * at most once per render), so a receiver's later call in this render is a no-op and the same shadow maps are
+	 * rendered from the same state. Receivers without such a render object (their first render) keep the nested path.
+	 *
+	 * @private
+	 * @param {RenderList} renderList - The render list of the pass.
+	 * @param {Scene} scene - The scene of the pass.
+	 * @param {Camera} camera - The camera of the pass.
+	 * @param {RenderContext} renderContext - The render context of the pass.
+	 */
+	_renderShadowsFirst( renderList, scene, camera, renderContext ) {
+
+		const chainMap = this._objects._chainMaps[ null ]; // render objects drawn without a pass id
+
+		if ( chainMap === undefined || this._precompilationState !== null || this.shadowMap.enabled === false ) return;
+
+		// one list per call depth: the shadow passes rendered below run this method again
+
+		const lists = this._shadowsFirstLists || ( this._shadowsFirstLists = [] );
+		const shadowNodes = lists[ this._callDepth ] || ( lists[ this._callDepth ] = [] );
+
+		const keys = _shadowsFirstKeys;
+
+		keys[ 2 ] = renderContext;
+		keys[ 3 ] = renderList.lightsNode;
+
+		for ( let l = 0; l < 2; l ++ ) {
+
+			const list = l === 0 ? renderList.opaque : renderList.transparent;
+
+			for ( let i = 0, il = list.length; i < il; i ++ ) {
+
+				const item = list[ i ];
+
+				if ( item.object.receiveShadow !== true ) continue;
+
+				keys[ 0 ] = item.object;
+				keys[ 1 ] = item.material;
+
+				const renderObject = chainMap.get( keys );
+
+				if ( renderObject === undefined ) continue;
+
+				const state = renderObject._nodeBuilderState;
+
+				if ( state === null ) continue;
+
+				let nodes = state.shadowsFirstNodes;
+
+				if ( nodes === null ) {
+
+					nodes = [];
+
+					for ( const node of state.updateBeforeNodes ) {
+
+						if ( node.isShadowBaseNode === true ) nodes.push( node );
+
+					}
+
+					state.shadowsFirstNodes = nodes;
+
+				}
+
+				for ( let j = 0, jl = nodes.length; j < jl; j ++ ) {
+
+					if ( shadowNodes.indexOf( nodes[ j ] ) === - 1 ) shadowNodes.push( nodes[ j ] );
+
+				}
+
+			}
+
+		}
+
+		keys[ 0 ] = null;
+		keys[ 1 ] = null;
+		keys[ 2 ] = null;
+		keys[ 3 ] = null;
+
+		if ( shadowNodes.length === 0 ) return;
+
+		const lights = renderList.lightsNode.getLights();
+		const shadowType = this.shadowMap.type;
+
+		for ( let i = 0, il = shadowNodes.length; i < il; i ++ ) {
+
+			const node = shadowNodes[ i ];
+
+			// stale shadow nodes, whose receivers are rebuilt in this render: a light that stopped casting shadows or left
+			// the pass's lights, and a node built for another shadow map type (its VSM targets would not exist yet)
+
+			if ( node.light && ( node.light.castShadow === false || lights.includes( node.light ) === false ) ) continue;
+			if ( node._currentShadowType !== undefined && node._currentShadowType !== shadowType ) continue;
+
+			// the node frame is set up per node: the shadow render of the previous node left its own camera in it (a
+			// shadow node takes the frame's camera for its per-camera update check and its shadow camera's layers)
+
+			this._nodes.getNodeFrame( this, scene, null, camera, null ).updateBeforeNode( node );
+
+		}
+
+		shadowNodes.length = 0;
 
 	}
 

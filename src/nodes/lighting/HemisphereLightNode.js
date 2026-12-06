@@ -1,8 +1,8 @@
 import AnalyticLightNode from './AnalyticLightNode.js';
 import { uniform } from '../core/UniformNode.js';
 import { mix } from '../math/MathNode.js';
-import { normalWorld } from '../accessors/Normal.js';
-import { lightPosition } from '../accessors/Lights.js';
+import { normalView, normalWorld } from '../accessors/Normal.js';
+import { lightPosition, lightTargetDirection } from '../accessors/Lights.js';
 import { renderGroup } from '../core/UniformGroupNode.js';
 
 import { Color } from '../../math/Color.js';
@@ -73,7 +73,13 @@ class HemisphereLightNode extends AnalyticLightNode {
 
 		const { colorNode, groundColorNode, lightDirectionNode } = this;
 
-		const dotNL = normalWorld.dot( lightDirectionNode );
+		// perf3-gl `mvHemi`: with multiview on the WebGL 2 backend, in view space (the light direction is uniform per
+		// view, see cameraViewUniform()) instead of transforming every fragment's normal back to world space.
+
+		const { camera, renderer } = builder;
+		const viewSpace = builder.multiview === true && camera && camera.isMultiViewCamera === true && camera.cameras.length === 2 && renderer.backend.isWebGLBackend === true && renderer.iwsdkPerf.mvHemi === true;
+
+		const dotNL = viewSpace ? normalView.dot( lightTargetDirection( this.light ) ) : normalWorld.dot( lightDirectionNode );
 		const hemiDiffuseWeight = dotNL.mul( 0.5 ).add( 0.5 );
 
 		const irradiance = mix( groundColorNode, colorNode, hemiDiffuseWeight );

@@ -5,6 +5,7 @@ import { Fn, vec4 } from '../tsl/TSLBase.js';
 import { uniformArray } from './UniformArrayNode.js';
 import { builtin } from './BuiltinNode.js';
 import { screenSize } from '../display/ScreenNode.js';
+import { warnOnce } from '../../utils.js';
 
 // Cache single-camera uniforms globally. Array uniforms are cached per renderer and
 // camera count so cameras with different array sizes cannot overwrite each other's
@@ -35,6 +36,54 @@ function getCameraArray( renderer, camera, name, create ) {
 	}
 
 	return array;
+
+}
+
+/**
+ * perf3-gl `mvLights`: creates the view matrices uniform of an array camera's sub-cameras (shared by
+ * cameraViewMatrix and cameraViewUniform()).
+ *
+ * @private
+ * @param {ArrayCamera} camera - The array camera.
+ * @return {UniformArrayNode} The view matrices.
+ */
+function createCameraViewMatrices( camera ) {
+
+	const values = camera.cameras.map( ( subCamera ) => subCamera.matrixWorldInverse );
+
+	return uniformArray( values ).setGroup( renderGroup ).setName( 'cameraViewMatrices' ).onRenderUpdate( ( { camera }, self ) => {
+
+		for ( let i = 0; i < camera.cameras.length; i ++ ) {
+
+			self.array[ i ] = camera.cameras[ i ].matrixWorldInverse;
+
+		}
+
+		if ( self.iwsdkSharedRotation === true && sameViewRotation( camera ) === false ) {
+
+			warnOnce( 'perf3-gl mvLights: the rotations of the two views differ since the programs were built, which share the light directions of the first view. Set __iwsdkPerf = { mvLights: false } on this device.' );
+
+		}
+
+	} );
+
+}
+
+/**
+ * perf3-gl `mvLights`: whether the two sub-cameras of an array camera have bitwise equal view rotations.
+ *
+ * @private
+ * @param {ArrayCamera} camera - The array camera.
+ * @return {boolean} Whether the rotations are equal.
+ */
+function sameViewRotation( camera ) {
+
+	if ( camera.cameras.length !== 2 ) return false;
+
+	const a = camera.cameras[ 0 ].matrixWorldInverse.elements;
+	const b = camera.cameras[ 1 ].matrixWorldInverse.elements;
+
+	return a[ 0 ] === b[ 0 ] && a[ 1 ] === b[ 1 ] && a[ 2 ] === b[ 2 ] && a[ 4 ] === b[ 4 ] && a[ 5 ] === b[ 5 ] && a[ 6 ] === b[ 6 ] && a[ 8 ] === b[ 8 ] && a[ 9 ] === b[ 9 ] && a[ 10 ] === b[ 10 ];
 
 }
 
@@ -180,21 +229,7 @@ export const cameraViewMatrix = /*@__PURE__*/ ( Fn( ( { camera, renderer, multiv
 
 	if ( camera.isArrayCamera && camera.cameras.length > 0 ) {
 
-		const cameraArray = getCameraArray( renderer, camera, 'cameraViewMatrices', ( camera ) => {
-
-			const values = camera.cameras.map( ( subCamera ) => subCamera.matrixWorldInverse );
-
-			return uniformArray( values ).setGroup( renderGroup ).setName( 'cameraViewMatrices' ).onRenderUpdate( ( { camera }, self ) => {
-
-				for ( let i = 0; i < camera.cameras.length; i ++ ) {
-
-					self.array[ i ] = camera.cameras[ i ].matrixWorldInverse;
-
-				}
-
-			} );
-
-		} );
+		const cameraArray = getCameraArray( renderer, camera, 'cameraViewMatrices', createCameraViewMatrices );
 
 		cameraViewMatrix = cameraArray.element( camera.isMultiViewCamera && multiview === true ? builtin( 'gl_ViewID_OVR' ) : cameraIndex );
 
@@ -213,6 +248,46 @@ export const cameraViewMatrix = /*@__PURE__*/ ( Fn( ( { camera, renderer, multiv
 	return cameraViewMatrix;
 
 } ).once() )();
+
+/**
+ * perf3-gl `mvLights`: `fn( viewMatrix )` for the current view, for a `fn` that returns a vec3.
+ *
+ * With multiview (OVR_multiview) on the WebGL 2 backend: if `rotationOnly` (`fn` uses only the rotation of the view
+ * matrix, e.g. a direction) and the two views' rotations are bitwise equal, `fn` of the first view's matrix, which
+ * has the same bits as `fn` of either view and does not depend on the view. Otherwise `fn` is applied to each view's
+ * matrix and the result is selected component-wise by `gl_ViewID_OVR` (GLSL `mix( a, b, bvec3 )`, an exact select).
+ * Either way a uniform-only `fn` stays uniform-only, so the GPU can compute it once per draw instead of per fragment
+ * (`cameraViewMatrices[ gl_ViewID_OVR ]` makes it depend on the view). Without multiview `fn( cameraViewMatrix )`.
+ *
+ * @tsl
+ * @function
+ * @param {function(Node<mat4>): Node<vec3>} fn - The value for a view matrix.
+ * @param {boolean} [rotationOnly=false] - Whether `fn` uses only the rotation of the view matrix.
+ * @return {Node<vec3>} The value for the current view.
+ */
+export const cameraViewUniform = ( fn, rotationOnly = false ) => Fn( ( { camera, renderer, multiview } ) => {
+
+	if ( multiview === true && camera.isMultiViewCamera === true && camera.cameras.length === 2 && renderer.backend.isWebGLBackend === true && renderer.iwsdkPerf.mvLights === true ) {
+
+		const views = getCameraArray( renderer, camera, 'cameraViewMatrices', createCameraViewMatrices );
+
+		if ( rotationOnly === true && sameViewRotation( camera ) === true ) {
+
+			views.iwsdkSharedRotation = true;
+
+			return fn( views.element( 0 ) );
+
+		}
+
+		const firstView = builtin( 'gl_ViewID_OVR' ).toUint().equal( 0 ).toBVec3();
+
+		return firstView.select( fn( views.element( 0 ) ), fn( views.element( 1 ) ) );
+
+	}
+
+	return fn( cameraViewMatrix );
+
+} )();
 
 /**
  * TSL object that represents the world matrix of the camera used for the current render.

@@ -2,7 +2,7 @@ import { uniform } from '../core/UniformNode.js';
 import { renderGroup } from '../core/UniformGroupNode.js';
 import { Vector3 } from '../../math/Vector3.js';
 import { Fn, vec4 } from '../tsl/TSLBase.js';
-import { cameraViewMatrix } from './Camera.js';
+import { cameraViewUniform } from './Camera.js';
 import { positionWorld } from './Position.js';
 
 let uniformsLib;
@@ -124,7 +124,7 @@ export function lightViewPosition( light ) {
 
 		if ( camera.isArrayCamera && camera.cameras.length > 0 ) {
 
-			return cameraViewMatrix.mul( vec4( lightPosition( light ), 1 ) ).xyz;
+			return cameraViewUniform( ( viewMatrix ) => viewMatrix.mul( vec4( lightPosition( light ), 1 ) ).xyz );
 
 		}
 
@@ -149,4 +149,4 @@ export function lightViewPosition( light ) {
  * @param {Light} light -The light source.
  * @returns {Node<vec3>} The light's target direction.
  */
-export const lightTargetDirection = ( light ) => cameraViewMatrix.transformDirection( lightPosition( light ).sub( lightTargetPosition( light ) ) );
+export const lightTargetDirection = ( light ) => cameraViewUniform( ( viewMatrix ) => viewMatrix.transformDirection( light.target ? lightPosition( light ).sub( lightTargetPosition( light ) ) : lightPosition( light ) ), true );

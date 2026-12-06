@@ -466,7 +466,7 @@ function resetRenderItem( renderItem ) {
 	renderItem.material = null;
 	renderItem.groupOrder = null;
 	renderItem.renderOrder = null;
-	renderItem.z = null;
+	renderItem.z = 0; // IWSDK perf (glAlloc): null made the field tagged (a heap number per depth written in push())
 	renderItem.group = null;
 	renderItem.clippingContext = null;
 

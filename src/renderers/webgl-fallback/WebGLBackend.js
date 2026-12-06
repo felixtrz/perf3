@@ -46,188 +46,189 @@ class WebGLDrawRecorder {
 
 		this.context = gl;
 		this.ops = [];
+		this.n = 0; // IWSDK perf (glAlloc): the used part of ops
 		this.draws = 0;
 
 	}
 
 	enable( cap ) {
 
-		this.ops.push( 0, cap );
+		const o = this.ops; const n = this.n; o[ n ] = 0; o[ n + 1 ] = cap; this.n = n + 2;
 
 	}
 	disable( cap ) {
 
-		this.ops.push( 1, cap );
+		const o = this.ops; const n = this.n; o[ n ] = 1; o[ n + 1 ] = cap; this.n = n + 2;
 
 	}
 	frontFace( mode ) {
 
-		this.ops.push( 2, mode );
+		const o = this.ops; const n = this.n; o[ n ] = 2; o[ n + 1 ] = mode; this.n = n + 2;
 
 	}
 	cullFace( mode ) {
 
-		this.ops.push( 3, mode );
+		const o = this.ops; const n = this.n; o[ n ] = 3; o[ n + 1 ] = mode; this.n = n + 2;
 
 	}
 	lineWidth( width ) {
 
-		this.ops.push( 4, width );
+		const o = this.ops; const n = this.n; o[ n ] = 4; o[ n + 1 ] = width; this.n = n + 2;
 
 	}
 	blendEquation( mode ) {
 
-		this.ops.push( 5, mode );
+		const o = this.ops; const n = this.n; o[ n ] = 5; o[ n + 1 ] = mode; this.n = n + 2;
 
 	}
 	blendEquationSeparate( modeRGB, modeAlpha ) {
 
-		this.ops.push( 6, modeRGB, modeAlpha );
+		const o = this.ops; const n = this.n; o[ n ] = 6; o[ n + 1 ] = modeRGB; o[ n + 2 ] = modeAlpha; this.n = n + 3;
 
 	}
 	blendFunc( sfactor, dfactor ) {
 
-		this.ops.push( 7, sfactor, dfactor );
+		const o = this.ops; const n = this.n; o[ n ] = 7; o[ n + 1 ] = sfactor; o[ n + 2 ] = dfactor; this.n = n + 3;
 
 	}
 	blendFuncSeparate( srcRGB, dstRGB, srcAlpha, dstAlpha ) {
 
-		this.ops.push( 8, srcRGB, dstRGB, srcAlpha, dstAlpha );
+		const o = this.ops; const n = this.n; o[ n ] = 8; o[ n + 1 ] = srcRGB; o[ n + 2 ] = dstRGB; o[ n + 3 ] = srcAlpha; o[ n + 4 ] = dstAlpha; this.n = n + 5;
 
 	}
 	blendColor( r, g, b, a ) {
 
-		this.ops.push( 9, r, g, b, a );
+		const o = this.ops; const n = this.n; o[ n ] = 9; o[ n + 1 ] = r; o[ n + 2 ] = g; o[ n + 3 ] = b; o[ n + 4 ] = a; this.n = n + 5;
 
 	}
 	colorMask( r, g, b, a ) {
 
-		this.ops.push( 10, r, g, b, a );
+		const o = this.ops; const n = this.n; o[ n ] = 10; o[ n + 1 ] = r; o[ n + 2 ] = g; o[ n + 3 ] = b; o[ n + 4 ] = a; this.n = n + 5;
 
 	}
 	depthFunc( func ) {
 
-		this.ops.push( 11, func );
+		const o = this.ops; const n = this.n; o[ n ] = 11; o[ n + 1 ] = func; this.n = n + 2;
 
 	}
 	depthMask( flag ) {
 
-		this.ops.push( 12, flag );
+		const o = this.ops; const n = this.n; o[ n ] = 12; o[ n + 1 ] = flag; this.n = n + 2;
 
 	}
 	stencilMask( mask ) {
 
-		this.ops.push( 13, mask );
+		const o = this.ops; const n = this.n; o[ n ] = 13; o[ n + 1 ] = mask; this.n = n + 2;
 
 	}
 	stencilFunc( func, ref, mask ) {
 
-		this.ops.push( 14, func, ref, mask );
+		const o = this.ops; const n = this.n; o[ n ] = 14; o[ n + 1 ] = func; o[ n + 2 ] = ref; o[ n + 3 ] = mask; this.n = n + 4;
 
 	}
 	stencilOp( fail, zfail, zpass ) {
 
-		this.ops.push( 15, fail, zfail, zpass );
+		const o = this.ops; const n = this.n; o[ n ] = 15; o[ n + 1 ] = fail; o[ n + 2 ] = zfail; o[ n + 3 ] = zpass; this.n = n + 4;
 
 	}
 	polygonOffset( factor, units ) {
 
-		this.ops.push( 16, factor, units );
+		const o = this.ops; const n = this.n; o[ n ] = 16; o[ n + 1 ] = factor; o[ n + 2 ] = units; this.n = n + 3;
 
 	}
 	useProgram( program ) {
 
-		this.ops.push( 17, program );
+		const o = this.ops; const n = this.n; o[ n ] = 17; o[ n + 1 ] = program; this.n = n + 2;
 
 	}
 	bindVertexArray( vao ) {
 
-		this.ops.push( 18, vao );
+		const o = this.ops; const n = this.n; o[ n ] = 18; o[ n + 1 ] = vao; this.n = n + 2;
 
 	}
 	bindBuffer( target, buffer ) {
 
-		this.ops.push( 19, target, buffer );
+		const o = this.ops; const n = this.n; o[ n ] = 19; o[ n + 1 ] = target; o[ n + 2 ] = buffer; this.n = n + 3;
 
 	}
 	bindBufferBase( target, index, buffer ) {
 
-		this.ops.push( 20, target, index, buffer );
+		const o = this.ops; const n = this.n; o[ n ] = 20; o[ n + 1 ] = target; o[ n + 2 ] = index; o[ n + 3 ] = buffer; this.n = n + 4;
 
 	}
 	bindBufferRange( target, index, buffer, offset, size ) {
 
-		this.ops.push( 21, target, index, buffer, offset, size );
+		const o = this.ops; const n = this.n; o[ n ] = 21; o[ n + 1 ] = target; o[ n + 2 ] = index; o[ n + 3 ] = buffer; o[ n + 4 ] = offset; o[ n + 5 ] = size; this.n = n + 6;
 
 	}
 	activeTexture( texture ) {
 
-		this.ops.push( 22, texture );
+		const o = this.ops; const n = this.n; o[ n ] = 22; o[ n + 1 ] = texture; this.n = n + 2;
 
 	}
 	bindTexture( target, texture ) {
 
-		this.ops.push( 23, target, texture );
+		const o = this.ops; const n = this.n; o[ n ] = 23; o[ n + 1 ] = target; o[ n + 2 ] = texture; this.n = n + 3;
 
 	}
 	viewport( x, y, width, height ) {
 
-		this.ops.push( 24, x, y, width, height );
+		const o = this.ops; const n = this.n; o[ n ] = 24; o[ n + 1 ] = x; o[ n + 2 ] = y; o[ n + 3 ] = width; o[ n + 4 ] = height; this.n = n + 5;
 
 	}
 	scissor( x, y, width, height ) {
 
-		this.ops.push( 25, x, y, width, height );
+		const o = this.ops; const n = this.n; o[ n ] = 25; o[ n + 1 ] = x; o[ n + 2 ] = y; o[ n + 3 ] = width; o[ n + 4 ] = height; this.n = n + 5;
 
 	}
 	drawArrays( mode, first, count ) {
 
-		this.ops.push( 26, mode, first, count ); this.draws ++;
+		const o = this.ops; const n = this.n; o[ n ] = 26; o[ n + 1 ] = mode; o[ n + 2 ] = first; o[ n + 3 ] = count; this.n = n + 4; this.draws ++;
 
 	}
 	drawElements( mode, count, type, offset ) {
 
-		this.ops.push( 27, mode, count, type, offset ); this.draws ++;
+		const o = this.ops; const n = this.n; o[ n ] = 27; o[ n + 1 ] = mode; o[ n + 2 ] = count; o[ n + 3 ] = type; o[ n + 4 ] = offset; this.n = n + 5; this.draws ++;
 
 	}
 	drawArraysInstanced( mode, first, count, instanceCount ) {
 
-		this.ops.push( 28, mode, first, count, instanceCount ); this.draws ++;
+		const o = this.ops; const n = this.n; o[ n ] = 28; o[ n + 1 ] = mode; o[ n + 2 ] = first; o[ n + 3 ] = count; o[ n + 4 ] = instanceCount; this.n = n + 5; this.draws ++;
 
 	}
 	drawElementsInstanced( mode, count, type, offset, instanceCount ) {
 
-		this.ops.push( 29, mode, count, type, offset, instanceCount ); this.draws ++;
+		const o = this.ops; const n = this.n; o[ n ] = 29; o[ n + 1 ] = mode; o[ n + 2 ] = count; o[ n + 3 ] = type; o[ n + 4 ] = offset; o[ n + 5 ] = instanceCount; this.n = n + 6; this.draws ++;
 
 	}
 	enableVertexAttribArray( index ) {
 
-		this.ops.push( 30, index );
+		const o = this.ops; const n = this.n; o[ n ] = 30; o[ n + 1 ] = index; this.n = n + 2;
 
 	}
 	vertexAttribPointer( index, size, type, normalized, stride, offset ) {
 
-		this.ops.push( 31, index, size, type, normalized, stride, offset );
+		const o = this.ops; const n = this.n; o[ n ] = 31; o[ n + 1 ] = index; o[ n + 2 ] = size; o[ n + 3 ] = type; o[ n + 4 ] = normalized; o[ n + 5 ] = stride; o[ n + 6 ] = offset; this.n = n + 7;
 
 	}
 	vertexAttribIPointer( index, size, type, stride, offset ) {
 
-		this.ops.push( 32, index, size, type, stride, offset );
+		const o = this.ops; const n = this.n; o[ n ] = 32; o[ n + 1 ] = index; o[ n + 2 ] = size; o[ n + 3 ] = type; o[ n + 4 ] = stride; o[ n + 5 ] = offset; this.n = n + 6;
 
 	}
 	vertexAttribDivisor( index, divisor ) {
 
-		this.ops.push( 33, index, divisor );
+		const o = this.ops; const n = this.n; o[ n ] = 33; o[ n + 1 ] = index; o[ n + 2 ] = divisor; this.n = n + 3;
 
 	}
 	beginQuery( target, query ) {
 
-		this.ops.push( 34, target, query );
+		const o = this.ops; const n = this.n; o[ n ] = 34; o[ n + 1 ] = target; o[ n + 2 ] = query; this.n = n + 3;
 
 	}
 	endQuery( target ) {
 
-		this.ops.push( 35, target );
+		const o = this.ops; const n = this.n; o[ n ] = 35; o[ n + 1 ] = target; this.n = n + 2;
 
 	}
 
@@ -256,14 +257,15 @@ class WebGLDrawRecorder {
 	/**
 	 * Issues the recorded calls on the context and empties the list.
 	 */
-	replay() {
+	replay( keepCapacity = false ) {
 
 		const gl = this.context;
 		const ops = this.ops;
+		const used = this.n;
 
 		try {
 
-			for ( let i = 0, l = ops.length; i < l; ) {
+			for ( let i = 0, l = used; i < l; ) {
 
 				switch ( ops[ i ] ) {
 
@@ -312,7 +314,12 @@ class WebGLDrawRecorder {
 
 		} finally {
 
-			ops.length = 0;
+			// IWSDK perf (glAlloc): keep the capacity (the array grew back from nothing every batch)
+
+			if ( keepCapacity === true ) ops.fill( 0, 0, used );
+			else ops.length = 0;
+
+			this.n = 0;
 
 		}
 
@@ -839,7 +846,7 @@ class WebGLBackend extends Backend {
 		this._drawBatch ++;
 
 		this._uniformArena.upload();
-		this._drawRecorder.replay();
+		this._drawRecorder.replay( this.renderer.iwsdkPerf.glAlloc !== false );
 
 	}
 

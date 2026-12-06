@@ -1235,6 +1235,18 @@ class NodeManager extends DataMap {
 
 		const nodeBuilder = renderObject.getNodeBuilderState();
 
+		if ( this.renderer.iwsdkPerf.glAlloc !== false ) {
+
+			// IWSDK perf (glAlloc): by index, no iterator
+
+			const nodes = nodeBuilder.updateAfterNodes;
+
+			for ( let i = 0, l = nodes.length; i < l; i ++ ) this.getNodeFrameForRender( renderObject ).updateAfterNode( nodes[ i ] );
+
+			return;
+
+		}
+
 		for ( const node of nodeBuilder.updateAfterNodes ) {
 
 			// update frame state for each node

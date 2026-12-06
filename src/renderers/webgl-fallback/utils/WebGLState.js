@@ -102,6 +102,16 @@ class WebGLState {
 		 */
 		this._boundBufferBases = {};
 
+		/**
+		 * The bound range (offset and size) of each target and index; `-1` offsets for whole-buffer bindings
+		 * (IWSDK perf, group `glArena`).
+		 *
+		 * @private
+		 * @type {Object<number,Array<number>>}
+		 */
+		this._boundBufferOffsets = {};
+		this._boundBufferSizes = {};
+
 		this._init();
 
 	}
@@ -1336,10 +1346,16 @@ class WebGLState {
 
 			const bases = this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
 
-			if ( bases[ index ] !== buffer ) {
+			// a range binding of the same buffer (IWSDK perf, group `glArena`) is not a whole-buffer binding
+
+			const offsets = this._boundBufferOffsets[ target ];
+
+			if ( bases[ index ] !== buffer || ( offsets !== undefined && offsets[ index ] !== undefined && offsets[ index ] !== - 1 ) ) {
 
 				gl.bindBufferBase( target, index, buffer );
 				bases[ index ] = buffer;
+
+				if ( offsets !== undefined ) offsets[ index ] = - 1;
 
 				return true;
 
@@ -1351,10 +1367,52 @@ class WebGLState {
 
 		const key = `${target}-${index}`;
 
-		if ( this.currentBoundBufferBases[ key ] !== buffer ) {
+		const offsets = this._boundBufferOffsets[ target ];
+
+		if ( this.currentBoundBufferBases[ key ] !== buffer || ( offsets !== undefined && offsets[ index ] !== undefined && offsets[ index ] !== - 1 ) ) {
 
 			gl.bindBufferBase( target, index, buffer );
 			this.currentBoundBufferBases[ key ] = buffer;
+
+			if ( offsets !== undefined ) offsets[ index ] = - 1;
+
+			return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * Binds a range of a WebGL buffer to a binding point (target) at a given index (IWSDK perf, group `glArena`).
+	 *
+	 * This method caches the state so `gl.bindBufferRange()` is only called when necessary.
+	 *
+	 * @param {number} target - The target for the bind operation.
+	 * @param {number} index - The index of the target.
+	 * @param {WebGLBuffer} buffer - The WebGL buffer.
+	 * @param {number} offset - The byte offset of the range.
+	 * @param {number} size - The byte size of the range.
+	 * @return {boolean} Whether a bind has been executed or not.
+	 */
+	bindBufferRange( target, index, buffer, offset, size ) {
+
+		const bases = this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
+		const offsets = this._boundBufferOffsets[ target ] || ( this._boundBufferOffsets[ target ] = [] );
+		const sizes = this._boundBufferSizes[ target ] || ( this._boundBufferSizes[ target ] = [] );
+
+		if ( bases[ index ] !== buffer || offsets[ index ] !== offset || sizes[ index ] !== size ) {
+
+			this.gl.bindBufferRange( target, index, buffer, offset, size );
+
+			bases[ index ] = buffer;
+			offsets[ index ] = offset;
+			sizes[ index ] = size;
+
+			// the string-keyed cache of bindBufferBase() (renderObject group off) must not take this for a base binding
+
+			if ( this.backend.renderer.iwsdkPerf.renderObject === false ) this.currentBoundBufferBases[ `${target}-${index}` ] = undefined;
 
 			return true;
 
@@ -1537,6 +1595,8 @@ class WebGLState {
 		this.currentBoundTextures = {};
 		this.currentBoundBufferBases = {};
 		this._boundBufferBases = {};
+		this._boundBufferOffsets = {};
+		this._boundBufferSizes = {};
 
 		this.currentScissor.set( 0, 0, gl.canvas.width, gl.canvas.height );
 		this.currentViewport.set( 0, 0, gl.canvas.width, gl.canvas.height );

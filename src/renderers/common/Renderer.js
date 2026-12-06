@@ -62,7 +62,8 @@ const _SHARED_PARTIAL_REFRESH = 6;
 const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transient', 'uniforms', 'arena', 'fixed', 'nodes', 'transform', 'nodeMaterials', 'draw',
 	// perf3-gl (IWSDK patches/perf3-gl)
 	'mvLights', 'mvHemi',
-	'shadowsFirst' ];
+	'shadowsFirst',
+	'glArena' ];
 
 function _iwsdkPerfFlags() {
 

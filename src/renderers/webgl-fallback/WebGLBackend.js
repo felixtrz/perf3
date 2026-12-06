@@ -20,6 +20,536 @@ import WebGLTimestampQueryPool from './utils/WebGLTimestampQueryPool.js';
 const _invalidationArray = [];
 
 /**
+ * Records the GL calls of draws for a later replay (IWSDK perf, group `glArena`). While the uniform arena holds data
+ * that is not on the GPU yet, the backend's draws run against this object instead of the context: the state cache
+ * (WebGLState) decides which calls a draw needs as usual, and the calls are appended to a list that `replay()`
+ * issues on the context after the arena upload. Calls that create objects run right away.
+ *
+ * @private
+ */
+class WebGLDrawRecorder {
+
+	/**
+	 * Constructs a new recorder.
+	 *
+	 * @param {WebGL2RenderingContext} gl - The context.
+	 */
+	constructor( gl ) {
+
+		// the context's constants (gl.TRIANGLES, gl.UNIFORM_BUFFER, ...): the recorder stands in for the context
+
+		for ( const key in gl ) {
+
+			if ( /^[A-Z][A-Z0-9_]*$/.test( key ) === true && typeof gl[ key ] === 'number' ) this[ key ] = gl[ key ];
+
+		}
+
+		this.context = gl;
+		this.ops = [];
+		this.draws = 0;
+
+	}
+
+	enable( cap ) {
+
+		this.ops.push( 0, cap );
+
+	}
+	disable( cap ) {
+
+		this.ops.push( 1, cap );
+
+	}
+	frontFace( mode ) {
+
+		this.ops.push( 2, mode );
+
+	}
+	cullFace( mode ) {
+
+		this.ops.push( 3, mode );
+
+	}
+	lineWidth( width ) {
+
+		this.ops.push( 4, width );
+
+	}
+	blendEquation( mode ) {
+
+		this.ops.push( 5, mode );
+
+	}
+	blendEquationSeparate( modeRGB, modeAlpha ) {
+
+		this.ops.push( 6, modeRGB, modeAlpha );
+
+	}
+	blendFunc( sfactor, dfactor ) {
+
+		this.ops.push( 7, sfactor, dfactor );
+
+	}
+	blendFuncSeparate( srcRGB, dstRGB, srcAlpha, dstAlpha ) {
+
+		this.ops.push( 8, srcRGB, dstRGB, srcAlpha, dstAlpha );
+
+	}
+	blendColor( r, g, b, a ) {
+
+		this.ops.push( 9, r, g, b, a );
+
+	}
+	colorMask( r, g, b, a ) {
+
+		this.ops.push( 10, r, g, b, a );
+
+	}
+	depthFunc( func ) {
+
+		this.ops.push( 11, func );
+
+	}
+	depthMask( flag ) {
+
+		this.ops.push( 12, flag );
+
+	}
+	stencilMask( mask ) {
+
+		this.ops.push( 13, mask );
+
+	}
+	stencilFunc( func, ref, mask ) {
+
+		this.ops.push( 14, func, ref, mask );
+
+	}
+	stencilOp( fail, zfail, zpass ) {
+
+		this.ops.push( 15, fail, zfail, zpass );
+
+	}
+	polygonOffset( factor, units ) {
+
+		this.ops.push( 16, factor, units );
+
+	}
+	useProgram( program ) {
+
+		this.ops.push( 17, program );
+
+	}
+	bindVertexArray( vao ) {
+
+		this.ops.push( 18, vao );
+
+	}
+	bindBuffer( target, buffer ) {
+
+		this.ops.push( 19, target, buffer );
+
+	}
+	bindBufferBase( target, index, buffer ) {
+
+		this.ops.push( 20, target, index, buffer );
+
+	}
+	bindBufferRange( target, index, buffer, offset, size ) {
+
+		this.ops.push( 21, target, index, buffer, offset, size );
+
+	}
+	activeTexture( texture ) {
+
+		this.ops.push( 22, texture );
+
+	}
+	bindTexture( target, texture ) {
+
+		this.ops.push( 23, target, texture );
+
+	}
+	viewport( x, y, width, height ) {
+
+		this.ops.push( 24, x, y, width, height );
+
+	}
+	scissor( x, y, width, height ) {
+
+		this.ops.push( 25, x, y, width, height );
+
+	}
+	drawArrays( mode, first, count ) {
+
+		this.ops.push( 26, mode, first, count ); this.draws ++;
+
+	}
+	drawElements( mode, count, type, offset ) {
+
+		this.ops.push( 27, mode, count, type, offset ); this.draws ++;
+
+	}
+	drawArraysInstanced( mode, first, count, instanceCount ) {
+
+		this.ops.push( 28, mode, first, count, instanceCount ); this.draws ++;
+
+	}
+	drawElementsInstanced( mode, count, type, offset, instanceCount ) {
+
+		this.ops.push( 29, mode, count, type, offset, instanceCount ); this.draws ++;
+
+	}
+	enableVertexAttribArray( index ) {
+
+		this.ops.push( 30, index );
+
+	}
+	vertexAttribPointer( index, size, type, normalized, stride, offset ) {
+
+		this.ops.push( 31, index, size, type, normalized, stride, offset );
+
+	}
+	vertexAttribIPointer( index, size, type, stride, offset ) {
+
+		this.ops.push( 32, index, size, type, stride, offset );
+
+	}
+	vertexAttribDivisor( index, divisor ) {
+
+		this.ops.push( 33, index, divisor );
+
+	}
+	beginQuery( target, query ) {
+
+		this.ops.push( 34, target, query );
+
+	}
+	endQuery( target ) {
+
+		this.ops.push( 35, target );
+
+	}
+
+	// a VAO released while draws are recorded (a render object's geometry changed) is deleted in command order: a
+	// recorded draw before it may still bind it
+
+	deleteVertexArray( vao ) {
+
+		const o = this.ops; const n = this.n; o[ n ] = 36; o[ n + 1 ] = vao; this.n = n + 2;
+
+	}
+
+	// object creation does not depend on the order of calls
+
+	createVertexArray() {
+
+		return this.context.createVertexArray();
+
+	}
+	createQuery() {
+
+		return this.context.createQuery();
+
+	}
+
+	/**
+	 * Issues the recorded calls on the context and empties the list.
+	 */
+	replay() {
+
+		const gl = this.context;
+		const ops = this.ops;
+
+		try {
+
+			for ( let i = 0, l = ops.length; i < l; ) {
+
+				switch ( ops[ i ] ) {
+
+					case 0: gl.enable( ops[ i + 1 ] ); i += 2; break;
+					case 1: gl.disable( ops[ i + 1 ] ); i += 2; break;
+					case 2: gl.frontFace( ops[ i + 1 ] ); i += 2; break;
+					case 3: gl.cullFace( ops[ i + 1 ] ); i += 2; break;
+					case 4: gl.lineWidth( ops[ i + 1 ] ); i += 2; break;
+					case 5: gl.blendEquation( ops[ i + 1 ] ); i += 2; break;
+					case 6: gl.blendEquationSeparate( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 7: gl.blendFunc( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 8: gl.blendFuncSeparate( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 9: gl.blendColor( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 10: gl.colorMask( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 11: gl.depthFunc( ops[ i + 1 ] ); i += 2; break;
+					case 12: gl.depthMask( ops[ i + 1 ] ); i += 2; break;
+					case 13: gl.stencilMask( ops[ i + 1 ] ); i += 2; break;
+					case 14: gl.stencilFunc( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ] ); i += 4; break;
+					case 15: gl.stencilOp( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ] ); i += 4; break;
+					case 16: gl.polygonOffset( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 17: gl.useProgram( ops[ i + 1 ] ); i += 2; break;
+					case 18: gl.bindVertexArray( ops[ i + 1 ] ); i += 2; break;
+					case 19: gl.bindBuffer( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 20: gl.bindBufferBase( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ] ); i += 4; break;
+					case 21: gl.bindBufferRange( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ], ops[ i + 5 ] ); i += 6; break;
+					case 22: gl.activeTexture( ops[ i + 1 ] ); i += 2; break;
+					case 23: gl.bindTexture( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 24: gl.viewport( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 25: gl.scissor( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 26: gl.drawArrays( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ] ); i += 4; break;
+					case 27: gl.drawElements( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 28: gl.drawArraysInstanced( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ] ); i += 5; break;
+					case 29: gl.drawElementsInstanced( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ], ops[ i + 5 ] ); i += 6; break;
+					case 30: gl.enableVertexAttribArray( ops[ i + 1 ] ); i += 2; break;
+					case 31: gl.vertexAttribPointer( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ], ops[ i + 5 ], ops[ i + 6 ] ); i += 7; break;
+					case 32: gl.vertexAttribIPointer( ops[ i + 1 ], ops[ i + 2 ], ops[ i + 3 ], ops[ i + 4 ], ops[ i + 5 ] ); i += 6; break;
+					case 33: gl.vertexAttribDivisor( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 34: gl.beginQuery( ops[ i + 1 ], ops[ i + 2 ] ); i += 3; break;
+					case 35: gl.endQuery( ops[ i + 1 ] ); i += 2; break;
+					case 36: gl.deleteVertexArray( ops[ i + 1 ] ); i += 2; break;
+					default: throw new Error( 'WebGLDrawRecorder: unknown op ' + ops[ i ] );
+
+				}
+
+			}
+
+		} finally {
+
+			ops.length = 0;
+
+		}
+
+	}
+
+}
+
+/**
+ * A chunk of the WebGL uniform arena (IWSDK perf, group `glArena`): one uniform buffer and its CPU copy.
+ *
+ * @private
+ */
+class WebGLUniformArenaChunk {
+
+	constructor( gl, size ) {
+
+		this.buffer = gl.createBuffer();
+		this.data = new ArrayBuffer( size );
+		this.bytes = new Uint8Array( this.data );
+		this.words = new Uint32Array( this.data );
+		this.size = size;
+		this.top = 0; // end of the allocated slots (bytes)
+		this.gpuSize = 0; // size of the buffer's storage (bytes)
+		this.dirtyStart = - 1; // dirty byte range, -1: clean
+		this.dirtyEnd = - 1;
+
+	}
+
+}
+
+/**
+ * The uniform arena of the WebGL 2 backend (IWSDK perf, group `glArena`): uniform groups live in aligned slots of a
+ * few large uniform buffers, updates go to the chunks' CPU copies and `upload()` writes the dirty chunks (see
+ * WebGLBackend._flushDraws()).
+ *
+ * @private
+ */
+class WebGLUniformArena {
+
+	constructor( gl, alignment, maxSlotSize, mode ) {
+
+		this.gl = gl;
+		this.alignment = alignment;
+		this.maxSlotSize = maxSlotSize;
+		this.mode = mode === 'orphan' || mode === 'subdata' ? mode : 'auto';
+		this.eager = mode === 'eager'; // every uniform group in the arena from its creation (else on its third write frame)
+		this.chunks = [];
+		this.dirtyChunks = [];
+		this.freeSlots = new Map(); // slot size in bytes -> released slots
+		this.nextChunkSize = 64 * 1024;
+		this.uploads = 0; // bufferData()/bufferSubData() calls (statistics)
+		this.flushes = 0;
+
+	}
+
+	/**
+	 * Returns a slot for `byteLength` bytes, or `null` if the group does not fit in a slot.
+	 *
+	 * @param {number} byteLength - The byte length.
+	 * @return {?Object} The slot: `{ chunk, offset, size, byteLength, batch }`.
+	 */
+	allocate( byteLength ) {
+
+		const alignment = this.alignment;
+		const size = Math.ceil( byteLength / alignment ) * alignment;
+
+		if ( size === 0 || byteLength > this.maxSlotSize ) return null;
+
+		const free = this.freeSlots.get( size );
+
+		if ( free !== undefined && free.length > 0 ) {
+
+			const slot = free.pop();
+
+			slot.byteLength = byteLength;
+
+			return slot;
+
+		}
+
+		let chunk = this.chunks.length > 0 ? this.chunks[ this.chunks.length - 1 ] : null;
+
+		if ( chunk === null || chunk.top + size > chunk.size ) {
+
+			chunk = new WebGLUniformArenaChunk( this.gl, Math.max( this.nextChunkSize, size ) );
+			this.chunks.push( chunk );
+			this.nextChunkSize = Math.min( this.nextChunkSize * 2, 1024 * 1024 );
+
+		}
+
+		const slot = { chunk, offset: chunk.top, size, byteLength, batch: 0 };
+
+		chunk.top += size;
+
+		return slot;
+
+	}
+
+	/**
+	 * Returns a slot to the arena.
+	 *
+	 * @param {Object} slot - The slot.
+	 */
+	release( slot ) {
+
+		let free = this.freeSlots.get( slot.size );
+
+		if ( free === undefined ) {
+
+			free = [];
+			this.freeSlots.set( slot.size, free );
+
+		}
+
+		free.push( slot );
+
+	}
+
+	/**
+	 * Copies 32-bit words of a group's buffer into its slot (word copies keep integer bit patterns).
+	 *
+	 * @param {Object} slot - The slot.
+	 * @param {Uint32Array} words - The group's buffer as 32-bit words.
+	 * @param {number} start - The first word.
+	 * @param {number} end - The end word (exclusive).
+	 */
+	write( slot, words, start, end ) {
+
+		const chunk = slot.chunk;
+		const target = chunk.words;
+		const base = slot.offset >> 2;
+
+		if ( end - start > 64 ) {
+
+			target.set( words.subarray( start, end ), base + start );
+
+		} else {
+
+			for ( let i = start; i < end; i ++ ) target[ base + i ] = words[ i ];
+
+		}
+
+		this.markDirty( chunk, slot.offset + start * 4, slot.offset + end * 4 );
+
+	}
+
+	/**
+	 * Zeroes a slot (a reused slot starts like a new buffer).
+	 *
+	 * @param {Object} slot - The slot.
+	 */
+	clear( slot ) {
+
+		slot.chunk.bytes.fill( 0, slot.offset, slot.offset + slot.size );
+
+		this.markDirty( slot.chunk, slot.offset, slot.offset + slot.size );
+
+	}
+
+	markDirty( chunk, start, end ) {
+
+		if ( chunk.dirtyStart === - 1 ) {
+
+			chunk.dirtyStart = start;
+			chunk.dirtyEnd = end;
+
+			this.dirtyChunks.push( chunk );
+
+		} else {
+
+			if ( start < chunk.dirtyStart ) chunk.dirtyStart = start;
+			if ( end > chunk.dirtyEnd ) chunk.dirtyEnd = end;
+
+		}
+
+	}
+
+	/**
+	 * Uploads the dirty chunks: the used bytes with bufferData() (new storage: no wait on draws in flight) when the
+	 * dirty range is at least half of them or the storage is too small, else the dirty range with bufferSubData().
+	 */
+	upload() {
+
+		const dirtyChunks = this.dirtyChunks;
+
+		if ( dirtyChunks.length === 0 ) return;
+
+		const gl = this.gl;
+		const mode = this.mode;
+
+		for ( let i = 0; i < dirtyChunks.length; i ++ ) {
+
+			const chunk = dirtyChunks[ i ];
+			const start = chunk.dirtyStart;
+			const end = chunk.dirtyEnd;
+
+			gl.bindBuffer( gl.UNIFORM_BUFFER, chunk.buffer );
+
+			if ( chunk.gpuSize < chunk.top || mode === 'orphan' || ( mode === 'auto' && ( end - start ) * 2 >= chunk.top ) ) {
+
+				gl.bufferData( gl.UNIFORM_BUFFER, chunk.bytes, gl.DYNAMIC_DRAW, 0, chunk.top );
+				chunk.gpuSize = chunk.top;
+
+			} else {
+
+				gl.bufferSubData( gl.UNIFORM_BUFFER, start, chunk.bytes, start, end - start );
+
+			}
+
+			this.uploads ++;
+
+			chunk.dirtyStart = - 1;
+			chunk.dirtyEnd = - 1;
+
+		}
+
+		dirtyChunks.length = 0;
+		this.flushes ++;
+
+	}
+
+	/**
+	 * Frees the GPU buffers.
+	 */
+	dispose() {
+
+		for ( const chunk of this.chunks ) this.gl.deleteBuffer( chunk.buffer );
+
+		this.chunks.length = 0;
+		this.dirtyChunks.length = 0;
+		this.freeSlots.clear();
+
+	}
+
+}
+
+/**
  * A backend implementation targeting WebGL 2.
  *
  * @private
@@ -202,6 +732,183 @@ class WebGLBackend extends Backend {
 		 */
 		this._xrFramebuffer = null;
 
+		/**
+		 * The uniform arena and the draw recorder (IWSDK perf, group `glArena`), `null` without the group.
+		 *
+		 * @private
+		 * @type {?WebGLUniformArena}
+		 */
+		this._uniformArena = null;
+
+		/**
+		 * @private
+		 * @type {?WebGLDrawRecorder}
+		 */
+		this._drawRecorder = null;
+
+		/**
+		 * Whether a batch is open: the arena holds data that is not uploaded yet, and draws are recorded.
+		 *
+		 * @private
+		 * @type {boolean}
+		 */
+		this._drawsDeferred = false;
+
+		/**
+		 * The number of the current (or next) batch; arena slots read by a recorded draw carry it.
+		 *
+		 * @private
+		 * @type {number}
+		 */
+		this._drawBatch = 1;
+
+	}
+
+	/**
+	 * Uploads the arena's dirty data and replays the recorded draws (IWSDK perf, group `glArena`). Every entry point
+	 * of the backend that issues GL calls other than draws calls this first while a batch is open, so the GL
+	 * command stream keeps its order.
+	 *
+	 * @private
+	 */
+	_flushDraws() {
+
+		this._drawsDeferred = false;
+		this._drawBatch ++;
+
+		this._uniformArena.upload();
+		this._drawRecorder.replay();
+
+	}
+
+	/**
+	 * Whether a draw of the given render object can be recorded (IWSDK perf, group `glArena`): draws that call
+	 * extension functions, create buffers or switch framebuffers are issued right away after a flush.
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object.
+	 * @return {boolean} Whether the draw can be recorded.
+	 */
+	_canRecordDraw( renderObject ) {
+
+		const { object, context, camera } = renderObject;
+
+		if ( object.isBatchedMesh === true ) return false;
+		if ( context.mrt !== null && context.textures !== null ) return false;
+
+		if ( camera.isArrayCamera === true && camera.cameras.length > 0 && camera.isMultiViewCamera === false ) {
+
+			const cameraData = this.get( camera );
+
+			if ( cameraData.indexesGPU === undefined || cameraData.indexesGPU.length !== camera.cameras.length ) return false;
+			if ( this._isRenderCameraDepthArray( this._currentContext ) ) return false;
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Writes a uniform group into its arena slot (IWSDK perf, group `glArena`): the changed elements (from the
+	 * first to the last update range) or the whole group. Flushes first if a recorded draw reads the slot.
+	 *
+	 * @private
+	 * @param {Buffer} binding - The uniform group.
+	 * @param {Object} bindingData - The binding's backend data.
+	 */
+	_writeArenaBinding( binding, bindingData ) {
+
+		const slot = bindingData.arenaSlot;
+
+		if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
+
+		const array = binding.buffer;
+
+		let words = bindingData.arenaWords;
+
+		if ( words === undefined || words.buffer !== array.buffer || words.byteOffset !== array.byteOffset || words.length !== array.byteLength >> 2 ) {
+
+			words = bindingData.arenaWords = new Uint32Array( array.buffer, array.byteOffset, array.byteLength >> 2 );
+
+		}
+
+		const updateRanges = binding.updateRanges;
+
+		let first = 0;
+		let last = words.length;
+
+		if ( updateRanges.length > 0 ) {
+
+			first = Infinity;
+			last = 0;
+
+			for ( let i = 0, l = updateRanges.length; i < l; i ++ ) {
+
+				const range = updateRanges[ i ];
+
+				if ( range.start < first ) first = range.start;
+				if ( range.start + range.count > last ) last = range.start + range.count;
+
+			}
+
+		}
+
+		this._uniformArena.write( slot, words, first, last );
+
+		this._drawsDeferred = true;
+
+	}
+
+	/**
+	 * Moves a uniform group that is written in its third frame into the uniform arena (IWSDK perf, group
+	 * `glArena`): groups that never change keep their own buffer (one bindBufferBase() per draw, as without the
+	 * arena); groups that change every frame (moving objects, cameras) are written into the arena and uploaded with
+	 * the batch. The whole group is copied (its CPU buffer holds every current value) and its own buffer deleted.
+	 *
+	 * @private
+	 * @param {UniformsGroup} binding - The uniform group, about to be written.
+	 * @param {Object} bindingData - The binding's backend data.
+	 * @return {boolean} Whether the group moved (and its write is done).
+	 */
+	_promoteToArena( binding, bindingData ) {
+
+		const frameId = this.renderer._nodes.nodeFrame.frameId;
+
+		if ( bindingData.arenaFrame === frameId ) return false;
+
+		bindingData.arenaFrame = frameId;
+		bindingData.arenaWriteFrames = ( bindingData.arenaWriteFrames || 0 ) + 1;
+
+		if ( bindingData.arenaWriteFrames < 3 ) return false;
+
+		const slot = this._uniformArena.allocate( binding.buffer.byteLength );
+
+		if ( slot === null ) {
+
+			bindingData.arenaWriteFrames = - Infinity; // does not fit: keeps its buffer
+
+			return false;
+
+		}
+
+		// a recorded draw may read the group's own buffer or the reused slot
+
+		if ( this._drawsDeferred === true ) this._flushDraws();
+
+		this.gl.deleteBuffer( bindingData.bufferGPU );
+
+		bindingData.arenaSlot = slot;
+		bindingData.bufferGPU = slot.chunk.buffer;
+
+		const array = binding.buffer;
+
+		this._uniformArena.write( slot, new Uint32Array( array.buffer, array.byteOffset, array.byteLength >> 2 ), 0, array.byteLength >> 2 );
+
+		this._drawsDeferred = true;
+
+		return true;
+
 	}
 
 	/**
@@ -256,6 +963,19 @@ class WebGLBackend extends Backend {
 
 		this.state = new WebGLState( this );
 		this.utils = new WebGLUtils( this );
+
+		// IWSDK perf (group `glArena`): uniform arena and draw recorder
+
+		if ( renderer.iwsdkPerf.glArena !== false ) {
+
+			const gl = glContext;
+			const alignment = Math.max( 16, gl.getParameter( gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT ) );
+			const maxSlotSize = Math.min( 16384, gl.getParameter( gl.MAX_UNIFORM_BLOCK_SIZE ) );
+
+			this._uniformArena = new WebGLUniformArena( gl, alignment, maxSlotSize, renderer.iwsdkPerf.glArena );
+			this._drawRecorder = new WebGLDrawRecorder( gl );
+
+		}
 
 		this.extensions.get( 'EXT_color_buffer_float' );
 		this.extensions.get( 'WEBGL_clip_cull_distance' );
@@ -334,6 +1054,8 @@ class WebGLBackend extends Backend {
 	 */
 	async getArrayBufferAsync( attribute, target = null, offset = 0, count = - 1 ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		return await this.attributeUtils.getArrayBufferAsync( attribute, target, offset, count );
 
 	}
@@ -377,6 +1099,8 @@ class WebGLBackend extends Backend {
 	 */
 	setXRRenderTargetTextures( renderTarget, colorTexture, depthTexture = null ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const gl = this.gl;
 
 		this.set( renderTarget.texture, {
@@ -415,6 +1139,8 @@ class WebGLBackend extends Backend {
 	 */
 	initTimestampQuery( type, uid ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		if ( ! this.disjoint || ! this.trackTimestamp ) return;
 
 		if ( ! this.timestampQueryPool[ type ] ) {
@@ -446,6 +1172,8 @@ class WebGLBackend extends Backend {
 	 */
 	prepareTimestampBuffer( type, uid ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		if ( ! this.disjoint || ! this.trackTimestamp ) return;
 
 		const timestampQueryPool = this.timestampQueryPool[ type ];
@@ -462,6 +1190,8 @@ class WebGLBackend extends Backend {
 	 */
 	getContext() {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		return this.gl;
 
 	}
@@ -473,6 +1203,8 @@ class WebGLBackend extends Backend {
 	 * @param {RenderContext} renderContext - The render context.
 	 */
 	beginRender( renderContext ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { state } = this;
 		const renderContextData = this.get( renderContext );
@@ -545,6 +1277,8 @@ class WebGLBackend extends Backend {
 	 * @param {RenderContext} renderContext - The render context.
 	 */
 	finishRender( renderContext ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { gl, state } = this;
 		const renderContextData = this.get( renderContext );
@@ -641,6 +1375,8 @@ class WebGLBackend extends Backend {
 	 */
 	resolveOccludedAsync( renderContext ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const occlusionData = this.getOcclusionData( renderContext );
 
 		// handle occlusion query results
@@ -722,6 +1458,8 @@ class WebGLBackend extends Backend {
 	 */
 	updateViewport( renderContext ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const { state } = this;
 		const { x, y, width, height } = renderContext.viewportValue;
 
@@ -735,6 +1473,8 @@ class WebGLBackend extends Backend {
 	 * @param {RenderContext} renderContext - The render context.
 	 */
 	updateScissor( renderContext ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { state } = this;
 		const { x, y, width, height } = renderContext.scissorValue;
@@ -750,6 +1490,8 @@ class WebGLBackend extends Backend {
 	 */
 	setScissorTest( boolean ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const state = this.state;
 
 		state.setScissorTest( boolean );
@@ -760,6 +1502,8 @@ class WebGLBackend extends Backend {
 	 * Restores the WebGL state to its default and invalidates the internal state cache.
 	 */
 	resetState() {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		this.state.reset();
 
@@ -798,6 +1542,8 @@ class WebGLBackend extends Backend {
 	 * or not. Only relevant for explicit clears.
 	 */
 	clear( color, depth, stencil, descriptor = null, setFrameBuffer = true, resolveRenderTarget = true ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { gl, renderer } = this;
 
@@ -915,6 +1661,8 @@ class WebGLBackend extends Backend {
 	 */
 	beginCompute( computeGroup ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const { state, gl } = this;
 
 		//
@@ -934,6 +1682,8 @@ class WebGLBackend extends Backend {
 	 * @param {?number} [count=null] - The count of compute invocations. If `null`, the count is determined by the compute node.
 	 */
 	compute( computeGroup, computeNode, bindings, pipeline, count = null ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { state, gl } = this;
 
@@ -1048,6 +1798,8 @@ class WebGLBackend extends Backend {
 	 */
 	finishCompute( computeGroup ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const { state, gl } = this;
 
 		this.discard = false;
@@ -1134,7 +1886,52 @@ class WebGLBackend extends Backend {
 	 * @param {RenderObject} renderObject - The render object to draw.
 	 * @param {Info} info - Holds a series of statistical information about the GPU memory and the rendering process.
 	 */
-	draw( renderObject/*, info*/ ) {
+	draw( renderObject, info ) {
+
+		if ( this._drawsDeferred === true ) {
+
+			// IWSDK perf (glArena): uniform data of this batch is not on the GPU yet, record the draw
+
+			if ( this._canRecordDraw( renderObject ) === true ) {
+
+				const gl = this.gl;
+				const recorder = this._drawRecorder;
+
+				this.gl = recorder;
+				this.state.gl = recorder;
+				this.bufferRenderer.gl = recorder;
+
+				try {
+
+					this._drawNow( renderObject, info );
+
+				} finally {
+
+					this.gl = gl;
+					this.state.gl = gl;
+					this.bufferRenderer.gl = gl;
+
+				}
+
+				return;
+
+			}
+
+			this._flushDraws();
+
+		}
+
+		this._drawNow( renderObject, info );
+
+	}
+
+	/**
+	 * Issues the GL calls of a draw (`draw()` without the IWSDK perf deferral).
+	 *
+	 * @private
+	 * @param {RenderObject} renderObject - The render object to draw.
+	 */
+	_drawNow( renderObject/*, info*/ ) {
 
 		const { object, pipeline, material, context, hardwareClippingPlanes } = renderObject;
 
@@ -1402,6 +2199,8 @@ class WebGLBackend extends Backend {
 	 */
 	deleteVertexState( renderObject ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.vertexArrayUtils.releaseVAO( renderObject );
 
 	}
@@ -1444,6 +2243,8 @@ class WebGLBackend extends Backend {
 	 */
 	createDefaultTexture( texture ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.textureUtils.createDefaultTexture( texture );
 
 	}
@@ -1455,6 +2256,8 @@ class WebGLBackend extends Backend {
 	 * @param {Object} [options={}] - Optional configuration parameter.
 	 */
 	createTexture( texture, options ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		this.textureUtils.createTexture( texture, options );
 
@@ -1468,6 +2271,8 @@ class WebGLBackend extends Backend {
 	 */
 	updateTexture( texture, options ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.textureUtils.updateTexture( texture, options );
 
 	}
@@ -1478,6 +2283,8 @@ class WebGLBackend extends Backend {
 	 * @param {Texture} texture - The texture.
 	 */
 	generateMipmaps( texture ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		this.textureUtils.generateMipmaps( texture );
 
@@ -1490,6 +2297,8 @@ class WebGLBackend extends Backend {
 	 * @param {boolean} [isDefaultTexture=false] - Whether the texture uses a default GPU texture or not.
 	 */
 	destroyTexture( texture, isDefaultTexture = false ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		this.textureUtils.destroyTexture( texture, isDefaultTexture );
 
@@ -1508,6 +2317,8 @@ class WebGLBackend extends Backend {
 	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
 	 */
 	async copyTextureToBuffer( texture, x, y, width, height, faceIndex ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		return this.textureUtils.copyTextureToBuffer( texture, x, y, width, height, faceIndex );
 
@@ -1549,6 +2360,8 @@ class WebGLBackend extends Backend {
 	 */
 	createProgram( program ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const gl = this.gl;
 		const { stage, code } = program;
 
@@ -1570,6 +2383,8 @@ class WebGLBackend extends Backend {
 	 */
 	destroyProgram( program ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const gl = this.gl;
 		const data = this.get( program );
 
@@ -1586,6 +2401,8 @@ class WebGLBackend extends Backend {
 	 * @param {Array<Promise>} promises - An array of compilation promises which are used in `compileAsync()`.
 	 */
 	createRenderPipeline( renderObject, promises ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const gl = this.gl;
 		const pipeline = renderObject.pipeline;
@@ -1649,6 +2466,8 @@ class WebGLBackend extends Backend {
 	 * @param {Pipeline} pipeline - The pipeline.
 	 */
 	destroyPipeline( pipeline ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const gl = this.gl;
 		const data = this.get( pipeline );
@@ -1785,6 +2604,8 @@ class WebGLBackend extends Backend {
 	 */
 	_completeCompile( renderObject, pipeline ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const { state, gl } = this;
 		const pipelineData = this.get( pipeline );
 		const { programGPU, fragmentShader, vertexShader } = pipelineData;
@@ -1820,6 +2641,8 @@ class WebGLBackend extends Backend {
 	 * @param {?Array<Promise>} [promises=null] - Optional compilation promises.
 	 */
 	createComputePipeline( computePipeline, bindings, promises = null ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { gl } = this;
 
@@ -1935,6 +2758,8 @@ class WebGLBackend extends Backend {
 	 */
 	_completeComputeCompile( computePipeline, bindings ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const { state, gl } = this;
 		const { programGPU, fragmentShader, vertexShader } = this.get( computePipeline );
 
@@ -2006,7 +2831,15 @@ class WebGLBackend extends Backend {
 
 			const map = this.get( binding );
 
-			if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
+			if ( map.arenaSlot !== undefined ) {
+
+				// IWSDK perf (glArena)
+
+				this._writeArenaBinding( binding, map );
+
+			} else if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
+
+				if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 				const array = binding.buffer;
 				const bufferGPU = map.bufferGPU;
@@ -2072,6 +2905,25 @@ class WebGLBackend extends Backend {
 		if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
 
 			const bindingData = this.get( binding );
+
+			if ( bindingData.arenaSlot !== undefined ) {
+
+				// IWSDK perf (glArena): into the arena slot, uploaded before the next draw that reads it
+
+				this._writeArenaBinding( binding, bindingData );
+
+				return;
+
+			}
+
+			// IWSDK perf (glArena): an object's uniform group written in three different frames moves into the arena
+			// (shared groups, written once per render and bound once per pass, keep their buffer: deferring every draw
+			// of the pass would cost more than their upload)
+
+			if ( this._uniformArena !== null && binding.isUniformsGroup === true && ( binding.groupNode === undefined || binding.groupNode.shared !== true ) && this._promoteToArena( binding, bindingData ) === true ) return;
+
+			if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 			const bufferGPU = bindingData.bufferGPU;
 			const array = binding.buffer;
 
@@ -2160,7 +3012,31 @@ class WebGLBackend extends Backend {
 
 		const uniformBufferData = this.get( uniformBuffer );
 
+		if ( uniformBufferData.bufferGPU === undefined && uniformBuffer.isUniformsGroup === true && this._uniformArena !== null && this._uniformArena.eager === true ) {
+
+			// IWSDK perf (glArena): a slot of the uniform arena, zeroed like a new buffer
+
+			const slot = this._uniformArena.allocate( uniformBuffer.buffer.byteLength );
+
+			if ( slot !== null ) {
+
+				if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
+
+				this._uniformArena.clear( slot );
+				this._drawsDeferred = true;
+
+				uniformBufferData.arenaSlot = slot;
+				uniformBufferData.bufferGPU = slot.chunk.buffer;
+
+				return;
+
+			}
+
+		}
+
 		if ( uniformBufferData.bufferGPU === undefined ) {
+
+			if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 			const gl = this.gl;
 			const array = uniformBuffer.buffer;
@@ -2183,6 +3059,23 @@ class WebGLBackend extends Backend {
 
 		const uniformBufferData = this.get( uniformBuffer );
 
+		if ( uniformBufferData.arenaSlot !== undefined ) {
+
+			// IWSDK perf (glArena): the slot goes back to the arena (a reuse in this batch flushes first: the slot
+			// keeps the batch number of the draws that read it)
+
+			this._uniformArena.release( uniformBufferData.arenaSlot );
+
+			this.delete( uniformBuffer );
+
+			uniformBuffer._backendData = null;
+
+			return;
+
+		}
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.gl.deleteBuffer( uniformBufferData.bufferGPU );
 
 		this.delete( uniformBuffer );
@@ -2198,6 +3091,8 @@ class WebGLBackend extends Backend {
 	 */
 	createIndexAttribute( attribute ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		const gl = this.gl;
 
 		this.attributeUtils.createAttribute( attribute, gl.ELEMENT_ARRAY_BUFFER );
@@ -2210,6 +3105,8 @@ class WebGLBackend extends Backend {
 	 * @param {BufferAttribute} attribute - The buffer attribute.
 	 */
 	createAttribute( attribute ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		if ( this.has( attribute ) ) return;
 
@@ -2226,6 +3123,8 @@ class WebGLBackend extends Backend {
 	 */
 	createStorageAttribute( attribute ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		if ( this.has( attribute ) ) return;
 
 		const gl = this.gl;
@@ -2241,6 +3140,8 @@ class WebGLBackend extends Backend {
 	 */
 	updateAttribute( attribute ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.attributeUtils.updateAttribute( attribute );
 
 	}
@@ -2251,6 +3152,8 @@ class WebGLBackend extends Backend {
 	 * @param {BufferAttribute} attribute - The buffer attribute to destroy.
 	 */
 	destroyAttribute( attribute ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		// VAOs keep the memory of attached buffers allocated
 
@@ -2294,6 +3197,8 @@ class WebGLBackend extends Backend {
 	 */
 	copyTextureToTexture( srcTexture, dstTexture, srcRegion = null, dstPosition = null, srcLevel = 0, dstLevel = 0 ) {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		this.textureUtils.copyTextureToTexture( srcTexture, dstTexture, srcRegion, dstPosition, srcLevel, dstLevel );
 
 	}
@@ -2306,6 +3211,8 @@ class WebGLBackend extends Backend {
 	 * @param {Vector4} rectangle - A four dimensional vector defining the origin and dimension of the copy.
 	 */
 	copyFramebufferToTexture( texture, renderContext, rectangle ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		this.textureUtils.copyFramebufferToTexture( texture, renderContext, rectangle );
 
@@ -2331,6 +3238,8 @@ class WebGLBackend extends Backend {
 	 * @param {RenderContext} renderContext - The render context.
 	 */
 	initRenderTarget( renderContext ) {
+
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
 
 		const { gl, state } = this;
 
@@ -2744,8 +3653,21 @@ class WebGLBackend extends Backend {
 				if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
 
 					const index = uniformBuffers ++;
-					// TODO USE bindBufferRange to group multiple uniform buffers
-					state.bindBufferBase( gl.UNIFORM_BUFFER, index, bindingData.bufferGPU );
+					const slot = bindingData.arenaSlot;
+
+					if ( slot !== undefined ) {
+
+						// IWSDK perf (glArena): the group's slot in the uniform arena
+
+						if ( this._drawsDeferred === true ) slot.batch = this._drawBatch;
+
+						state.bindBufferRange( gl.UNIFORM_BUFFER, index, slot.chunk.buffer, slot.offset, slot.byteLength );
+
+					} else {
+
+						state.bindBufferBase( gl.UNIFORM_BUFFER, index, bindingData.bufferGPU );
+
+					}
 
 				} else if ( binding.isSampledTexture ) {
 
@@ -2925,7 +3847,11 @@ class WebGLBackend extends Backend {
 	 */
 	async dispose() {
 
+		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
 		await super.dispose();
+
+		if ( this._uniformArena !== null ) this._uniformArena.dispose();
 
 		if ( this.vertexArrayUtils !== null ) this.vertexArrayUtils.dispose();
 		if ( this.textureUtils !== null ) this.textureUtils.dispose();

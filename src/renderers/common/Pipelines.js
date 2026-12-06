@@ -269,7 +269,8 @@ class Pipelines extends DataMap {
 
 		if ( pipeline === undefined ) return false;
 
-		const pipelineData = this.backend.get( pipeline );
+		// IWSDK perf (glDraw): the backend keeps the pipeline's data on the render object
+		const pipelineData = renderObject._pipelineBackendDataFor === pipeline && this.backend.renderer.iwsdkPerf.glDraw !== false ? renderObject._pipelineBackendData : this.backend.get( pipeline );
 
 		return pipelineData.pipeline !== undefined && pipelineData.pipeline !== null;
 

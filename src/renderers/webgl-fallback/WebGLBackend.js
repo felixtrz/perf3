@@ -3627,6 +3627,77 @@ class WebGLBackend extends Backend {
 
 		const { gl, state } = this;
 
+		if ( this.renderer.iwsdkPerf.glDraw !== false && this.renderer.iwsdkPerf.renderObject !== false ) {
+
+			// IWSDK perf (glDraw): the uniform buffer and texture bindings of this bindings array in binding order
+			// (bind groups do not change after creation)
+
+			let list = bindings._glBindingList;
+
+			if ( list === undefined ) {
+
+				const uniformBuffers = [];
+				const textures = [];
+
+				for ( const bindGroup of bindings ) {
+
+					for ( const binding of bindGroup.bindings ) {
+
+						if ( binding.isUniformsGroup || binding.isUniformBuffer ) uniformBuffers.push( binding );
+						else if ( binding.isSampledTexture ) textures.push( binding );
+
+					}
+
+				}
+
+				list = bindings._glBindingList = { uniformBuffers, textures };
+
+			}
+
+			const uniformBuffers = list.uniformBuffers;
+
+			for ( let i = 0, l = uniformBuffers.length; i < l; i ++ ) {
+
+				const binding = uniformBuffers[ i ];
+
+				let bindingData = binding._backendData;
+
+				if ( bindingData === null ) bindingData = binding._backendData = this.get( binding );
+
+				const slot = bindingData.arenaSlot;
+
+				if ( slot !== undefined ) {
+
+					if ( this._drawsDeferred === true ) slot.batch = this._drawBatch;
+
+					state.bindBufferRange( gl.UNIFORM_BUFFER, i, slot.chunk.buffer, slot.offset, slot.byteLength );
+
+				} else {
+
+					state.bindBufferBase( gl.UNIFORM_BUFFER, i, bindingData.bufferGPU );
+
+				}
+
+			}
+
+			const textures = list.textures;
+
+			for ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+				const binding = textures[ i ];
+
+				let bindingData = binding._backendData;
+
+				if ( bindingData === null ) bindingData = binding._backendData = this.get( binding );
+
+				state.bindTexture( bindingData.glTextureType, bindingData.textureGPU, gl.TEXTURE0 + i );
+
+			}
+
+			return;
+
+		}
+
 		let uniformBuffers = 0;
 		let textures = 0;
 

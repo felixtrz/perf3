@@ -366,6 +366,15 @@ class RenderObject {
 		this._pipelineBackendDataFor = null;
 
 		/**
+		 * The vertex state the WebGL 2 backend's VAO of this render object was made for (IWSDK perf, group `glDraw`).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._glVertexState = null;
+
+		/**
 		 * The refresh plan of this render object (IWSDK perf, see `Bindings.getRefreshPlan()`): `null` until
 		 * computed, `false` if the render object takes full refreshes only.
 		 *

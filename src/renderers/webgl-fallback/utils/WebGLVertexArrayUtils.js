@@ -32,6 +32,15 @@ class WebGLVertexArrayUtils {
 		 */
 		this.cache = new Map();
 
+		/**
+		 * Bumped whenever a VAO is deleted or released: invalidates every render object's kept vertex state (IWSDK
+		 * perf, group `glDraw`).
+		 *
+		 * @private
+		 * @type {number}
+		 */
+		this._epoch = 0;
+
 	}
 
 	/**
@@ -43,6 +52,86 @@ class WebGLVertexArrayUtils {
 	 * @return {WebGLVertexArrayObject} The VAO.
 	 */
 	getVAO( owner, attributes, index = null ) {
+
+		const backend = this.backend;
+
+		// IWSDK perf (glDraw): the VAO is still valid if the owner draws the same attributes and index from the same
+		// GPU buffers, and no VAO was deleted since it was looked up
+		const fast = owner._glVertexState !== undefined && backend.renderer.iwsdkPerf.glDraw !== false;
+
+		if ( fast === true ) {
+
+			const vs = owner._glVertexState;
+
+			if ( vs !== null && vs.epoch === this._epoch && vs.attributes === attributes && vs.index === index ) {
+
+				const buffersData = vs.buffersData;
+				const buffersGPU = vs.buffersGPU;
+
+				let valid = true;
+
+				for ( let i = 0, l = buffersData.length; i < l; i ++ ) {
+
+					if ( buffersData[ i ].bufferGPU !== buffersGPU[ i ] ) {
+
+						valid = false;
+						break;
+
+					}
+
+				}
+
+				if ( valid === true ) return vs.vaoGPU;
+
+			}
+
+		}
+
+		const vaoGPU = this._getVAO( owner, attributes, index );
+
+		if ( fast === true ) {
+
+			// keep the state the VAO was made for: the data objects of the buffers (vertex buffers, then the index)
+
+			const buffersData = [];
+			const buffersGPU = [];
+
+			for ( let i = 0; i < attributes.length; i ++ ) {
+
+				const data = backend.get( backend.getBufferAttribute( attributes[ i ] ) );
+
+				buffersData.push( data );
+				buffersGPU.push( data.bufferGPU );
+
+			}
+
+			if ( index !== null ) {
+
+				const data = backend.get( index );
+
+				buffersData.push( data );
+				buffersGPU.push( data.bufferGPU );
+
+			}
+
+			owner._glVertexState = { epoch: this._epoch, attributes, index, buffersData, buffersGPU, vaoGPU };
+
+		}
+
+		return vaoGPU;
+
+	}
+
+	/**
+	 * Returns the VAO for the given owner (`getVAO()` without the kept vertex state of IWSDK perf group `glDraw`).
+	 *
+	 * @private
+	 * @param {Object} owner - The owner of the VAO.
+	 * @param {Array<BufferAttribute>} attributes - The vertex attributes.
+	 * @param {?BufferAttribute} [index=null] - The index attribute.
+	 * @return {WebGLVertexArrayObject} The VAO.
+	 */
+	_getVAO( owner, attributes, index = null ) {
 
 		const backend = this.backend;
 		const ownerData = backend.get( owner );
@@ -144,6 +233,8 @@ class WebGLVertexArrayUtils {
 	 * @param {RenderObject|ComputePipeline} owner - The render object or compute pipeline.
 	 */
 	releaseVAO( owner ) {
+
+		this._epoch ++; // IWSDK perf (glDraw)
 
 		const ownerData = this.backend.get( owner );
 
@@ -255,6 +346,8 @@ class WebGLVertexArrayUtils {
 		const { gl, state } = this.backend;
 
 		const entry = this.cache.get( key );
+
+		this._epoch ++; // IWSDK perf (glDraw)
 
 		for ( const vaoGPU of entry.vaos.values() ) {
 

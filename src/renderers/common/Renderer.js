@@ -63,7 +63,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	// perf3-gl (IWSDK patches/perf3-gl)
 	'mvLights', 'mvHemi',
 	'shadowsFirst',
-	'glArena' ];
+	'glArena',
+	'glDraw' ];
 
 function _iwsdkPerfFlags() {
 

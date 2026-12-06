@@ -112,6 +112,17 @@ class WebGLState {
 		this._boundBufferOffsets = {};
 		this._boundBufferSizes = {};
 
+		/**
+		 * The arrays of the uniform buffer target in the three objects above, prefilled (IWSDK perf, group `glState`).
+		 *
+		 * @private
+		 * @type {Array}
+		 */
+		this._uboBases = null;
+		this._uboOffsets = null;
+		this._uboSizes = null;
+		this._initUniformBufferCache();
+
 		this._init();
 
 	}
@@ -1328,6 +1339,34 @@ class WebGLState {
 	}
 
 	/**
+	 * Creates the uniform buffer target's binding arrays (IWSDK perf, group `glState`): packed (prefilled), and
+	 * also the entries of the per-target objects, so both paths see one state.
+	 *
+	 * @private
+	 */
+	_initUniformBufferCache() {
+
+		const bases = [];
+		const offsets = [];
+		const sizes = [];
+
+		for ( let i = 0; i < 64; i ++ ) {
+
+			bases.push( undefined );
+			offsets.push( - 1 );
+			sizes.push( - 1 );
+
+		}
+
+		const target = this.gl.UNIFORM_BUFFER;
+
+		this._boundBufferBases[ target ] = this._uboBases = bases;
+		this._boundBufferOffsets[ target ] = this._uboOffsets = offsets;
+		this._boundBufferSizes[ target ] = this._uboSizes = sizes;
+
+	}
+
+	/**
 	 * Binds a given WebGL buffer to a given binding point (target) at a given index.
 	 *
 	 * This method caches the state so `gl.bindBufferBase()` is only
@@ -1342,13 +1381,19 @@ class WebGLState {
 
 		const { gl } = this;
 
-		if ( this.backend.renderer.iwsdkPerf.renderObject !== false ) {
+		const perf = this.backend.renderer.iwsdkPerf;
 
-			const bases = this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
+		if ( perf.renderObject !== false ) {
+
+			// IWSDK perf (glState): the uniform buffer target's arrays without the lookups by target
+
+			const ubo = target === 0x8A11 && perf.glState !== false;
+
+			const bases = ubo === true ? this._uboBases : this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
 
 			// a range binding of the same buffer (IWSDK perf, group `glArena`) is not a whole-buffer binding
 
-			const offsets = this._boundBufferOffsets[ target ];
+			const offsets = ubo === true ? this._uboOffsets : this._boundBufferOffsets[ target ];
 
 			if ( bases[ index ] !== buffer || ( offsets !== undefined && offsets[ index ] !== undefined && offsets[ index ] !== - 1 ) ) {
 
@@ -1398,9 +1443,13 @@ class WebGLState {
 	 */
 	bindBufferRange( target, index, buffer, offset, size ) {
 
-		const bases = this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
-		const offsets = this._boundBufferOffsets[ target ] || ( this._boundBufferOffsets[ target ] = [] );
-		const sizes = this._boundBufferSizes[ target ] || ( this._boundBufferSizes[ target ] = [] );
+		// IWSDK perf (glState): the uniform buffer target's arrays without the lookups by target
+
+		const ubo = target === 0x8A11 && this.backend.renderer.iwsdkPerf.glState !== false;
+
+		const bases = ubo === true ? this._uboBases : this._boundBufferBases[ target ] || ( this._boundBufferBases[ target ] = [] );
+		const offsets = ubo === true ? this._uboOffsets : this._boundBufferOffsets[ target ] || ( this._boundBufferOffsets[ target ] = [] );
+		const sizes = ubo === true ? this._uboSizes : this._boundBufferSizes[ target ] || ( this._boundBufferSizes[ target ] = [] );
 
 		if ( bases[ index ] !== buffer || offsets[ index ] !== offset || sizes[ index ] !== size ) {
 
@@ -1597,6 +1646,7 @@ class WebGLState {
 		this._boundBufferBases = {};
 		this._boundBufferOffsets = {};
 		this._boundBufferSizes = {};
+		this._initUniformBufferCache(); // IWSDK perf (glState)
 
 		this.currentScissor.set( 0, 0, gl.canvas.width, gl.canvas.height );
 		this.currentViewport.set( 0, 0, gl.canvas.width, gl.canvas.height );

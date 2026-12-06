@@ -2300,7 +2300,12 @@ class WebGLBackend extends Backend {
 
 			firstVertex *= index.array.BYTES_PER_ELEMENT;
 
-			const indexData = this.get( index );
+			// IWSDK perf (glState): the index data the VAO check of glDraw keeps (the last buffer data object)
+
+			const vertexState = renderObject._glVertexState;
+
+			const indexData = vertexState !== undefined && vertexState !== null && vertexState.index === index && this.renderer.iwsdkPerf.glState !== false ?
+				vertexState.buffersData[ vertexState.buffersData.length - 1 ] : this.get( index );
 
 			renderer.index = index.count;
 			renderer.type = indexData.type;

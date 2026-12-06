@@ -762,6 +762,21 @@ class WebGLBackend extends Backend {
 		this._drawsDeferred = false;
 
 		/**
+		 * Command stream kicks (IWSDK perf, group `glKick`): draws since the last time check, time of the last kick,
+		 * and the pad program, its uniform location and the pad data (created at the first kick).
+		 *
+		 * @private
+		 */
+		this._kickDraws = 0;
+		this._kickMask = 7;
+		this._kickFlag = null;
+		this._kickInterval = 0.25;
+		this._kickTime = 0;
+		this._kickProgram = null;
+		this._kickLocation = null;
+		this._kickData = null;
+
+		/**
 		 * The number of the current (or next) batch; arena slots read by a recorded draw carry it.
 		 *
 		 * @private
@@ -847,6 +862,70 @@ class WebGLBackend extends Backend {
 
 		this._uniformArena.upload();
 		this._drawRecorder.replay( this.renderer.iwsdkPerf.glAlloc !== false );
+
+	}
+
+	/**
+	 * Kicks the command stream when `glKick` ms passed since the last kick (IWSDK perf, group `glKick`): pending arena
+	 * draws are replayed, then 64 KiB of uniform data for a pad program make the command buffer client flush its
+	 * commands to the GPU process (no driver flush).
+	 *
+	 * @private
+	 */
+	_kick() {
+
+		const flag = this.renderer.iwsdkPerf.glKick;
+
+		if ( flag !== this._kickFlag ) {
+
+			// `true`, `<ms>` or `'<ms>/<draws>'` (draws: a power of two)
+			this._kickFlag = flag;
+			const parts = typeof flag === 'string' ? flag.split( '/' ) : [ flag ];
+			const ms = Number( parts[ 0 ] );
+			const draws = parts.length > 1 ? Number( parts[ 1 ] ) : 8;
+			this._kickInterval = typeof parts[ 0 ] !== 'boolean' && Number.isFinite( ms ) ? ms : 0.25;
+			this._kickMask = draws >= 1 ? ( 1 << Math.round( Math.log2( draws ) ) ) - 1 : 7;
+
+		}
+
+		const now = performance.now();
+
+		if ( now - this._kickTime < this._kickInterval ) return;
+
+		this._kickTime = now;
+
+		const gl = this.gl;
+
+		if ( this._kickProgram === null ) {
+
+			const vs = gl.createShader( gl.VERTEX_SHADER );
+			gl.shaderSource( vs, '#version 300 es\nuniform vec4 u[ 2 ];\nvoid main() { gl_Position = u[ 0 ] + u[ 1 ]; }' );
+			gl.compileShader( vs );
+
+			const fs = gl.createShader( gl.FRAGMENT_SHADER );
+			gl.shaderSource( fs, '#version 300 es\nprecision lowp float;\nout vec4 c;\nvoid main() { c = vec4( 0.0 ); }' );
+			gl.compileShader( fs );
+
+			const program = gl.createProgram();
+			gl.attachShader( program, vs );
+			gl.attachShader( program, fs );
+			gl.linkProgram( program );
+			gl.deleteShader( vs );
+			gl.deleteShader( fs );
+
+			this._kickProgram = program;
+			this._kickLocation = gl.getUniformLocation( program, 'u' );
+			this._kickData = new Float32Array( 16384 ); // 64 KiB
+
+		}
+
+		if ( this._kickLocation === null ) return; // no pad program (link failed or context lost)
+
+		if ( this._drawsDeferred === true ) this._flushDraws();
+
+		gl.useProgram( this._kickProgram );
+		gl.uniform4fv( this._kickLocation, this._kickData );
+		gl.useProgram( this.state.currentProgram );
 
 	}
 
@@ -2001,6 +2080,9 @@ class WebGLBackend extends Backend {
 	 */
 	draw( renderObject, info ) {
 
+		// IWSDK perf (glKick): every 8 draws, see whether the command stream is due for a kick
+		if ( ( ++ this._kickDraws & this._kickMask ) === 0 && this.renderer.iwsdkPerf.glKick !== false ) this._kick();
+
 		if ( this._drawsDeferred === true ) {
 
 			// IWSDK perf (glArena): uniform data of this batch is not on the GPU yet, record the draw
@@ -2600,6 +2682,10 @@ class WebGLBackend extends Backend {
 			this.vertexArrayUtils.releaseVAO( pipeline );
 
 		}
+
+		// IWSDK perf (glKick): a kick restores the state's current program, which must not be a deleted one
+
+		if ( this.state.currentProgram === data.programGPU ) this.state.currentProgram = null;
 
 		gl.deleteProgram( data.programGPU );
 

@@ -2490,7 +2490,11 @@ class WebGLBackend extends Backend {
 
 							multiviewExt.framebufferTextureMultisampleMultiviewOVR( gl.FRAMEBUFFER, depthStyle, textureData.textureGPU, 0, samples, 0, 2 );
 
-						} else if ( _hasExternalTextures && useMultisampledRTT ) {
+						} else if ( useMultisampledRTT && descriptor.depthTexture.isArrayTexture !== true && descriptor.depthTexture.isCubeTexture !== true ) {
+
+							// perf3-gl `msrttDepth`: the color is attached through the extension, so the depth must be
+							// too (same sample count), not only for external XR textures; else the framebuffer is
+							// incomplete until the rebind below runs on the next bind.
 
 							multisampledRTTExt.framebufferTexture2DMultisampleEXT( gl.FRAMEBUFFER, depthStyle, gl.TEXTURE_2D, textureData.textureGPU, 0, samples );
 

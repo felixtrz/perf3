@@ -5,6 +5,22 @@ const _protoKeysCache = new WeakMap();
 const _cacheKeyValues = [ 0, 0, 0, 0, 0, 0 ];
 const _enumProperties = [ 'side', 'blending', 'combine', 'normalMapType' ];
 
+/**
+ * The attribute lists of geometry snapshots by geometry (IWSDK perf, group `glFlat`), shared by its render objects.
+ *
+ * @private
+ * @type {WeakMap<BufferGeometry,Array>}
+ */
+const _sharedAttributeLists = new WeakMap();
+
+/**
+ * The object attribute nodes of render objects without any (IWSDK perf, group `glFlat`).
+ *
+ * @private
+ * @type {Array}
+ */
+const _emptyAttributeNodes = Object.freeze( [] );
+
 function getKeys( obj ) {
 
 	const keys = Object.keys( obj );
@@ -385,6 +401,17 @@ class RenderObject {
 		this._glGeometrySnapshot = null;
 
 		/**
+		 * The geometry and attribute list of the attribute snapshot as fields (IWSDK perf, group `glFlat`); the list
+		 * is shared by render objects of one geometry with the same attributes.
+		 *
+		 * @private
+		 * @type {?BufferGeometry}
+		 * @default null
+		 */
+		this._glSnapGeometry = null;
+		this._glSnapList = null;
+
+		/**
 		 * The refresh plan of this render object (IWSDK perf, see `Bindings.getRefreshPlan()`): `null` until
 		 * computed, `false` if the render object takes full refreshes only.
 		 *
@@ -750,6 +777,8 @@ class RenderObject {
 
 		this._attributeNames = Object.keys( attributesId );
 		this._glGeometrySnapshot = null; // IWSDK perf (glLookup)
+		this._glSnapGeometry = null; // IWSDK perf (glFlat)
+		this._glSnapList = null;
 		this._attributeIds = this._attributeNames.map( ( name ) => attributesId[ name ] );
 		this._objectAttributeNodes = [];
 
@@ -758,6 +787,10 @@ class RenderObject {
 			if ( nodeAttribute.node && nodeAttribute.node.attribute ) this._objectAttributeNodes.push( nodeAttribute.node );
 
 		}
+
+		// IWSDK perf (glFlat): one shared empty array
+
+		if ( this._objectAttributeNodes.length === 0 && this.renderer.iwsdkPerf.glFlat !== false ) this._objectAttributeNodes = _emptyAttributeNodes;
 
 		return attributes;
 
@@ -1125,13 +1158,17 @@ class RenderObject {
 			// passed
 
 			const fast = this.renderer.iwsdkPerf.glLookup !== false;
-			const snapshot = fast === true ? this._glGeometrySnapshot : null;
+			// IWSDK perf (glFlat): the snapshot's geometry and list from the render object's fields
+
+			const flat = fast === true && this.renderer.iwsdkPerf.glFlat !== false;
+			const snapshot = fast === true && flat === false ? this._glGeometrySnapshot : null;
+			const snapGeometry = flat === true ? this._glSnapGeometry : snapshot !== null ? snapshot.geometry : null;
 
 			let same = false;
 
-			if ( snapshot !== null && snapshot.geometry === this.geometry ) {
+			if ( snapGeometry === this.geometry && snapGeometry !== null ) {
 
-				const list = snapshot.list;
+				const list = flat === true ? this._glSnapList : snapshot.list;
 				const length = list.length;
 
 				let i = 0;
@@ -1184,6 +1221,20 @@ class RenderObject {
 					}
 
 					this._glGeometrySnapshot = { geometry: this.geometry, list };
+
+					// IWSDK perf (glFlat): the same as a field, the list shared with the geometry's other render objects
+
+					let shared = _sharedAttributeLists.get( this.geometry );
+
+					if ( shared === undefined || shared.length !== list.length || shared.some( ( entry, i ) => entry !== list[ i ] ) ) {
+
+						shared = list;
+						_sharedAttributeLists.set( this.geometry, list );
+
+					}
+
+					this._glSnapGeometry = this.geometry;
+					this._glSnapList = shared;
 
 				}
 

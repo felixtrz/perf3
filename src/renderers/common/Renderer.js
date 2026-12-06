@@ -74,7 +74,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glShadowLean',
 	'glKick',
 	'glAlias',
-	'glState' ];
+	'glState',
+	'glPacket' ];
 
 function _iwsdkPerfFlags() {
 

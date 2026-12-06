@@ -785,6 +785,15 @@ class WebGLBackend extends Backend {
 		this._drawBatch = 1;
 
 		/**
+		 * Changes of the GL objects behind bindings (IWSDK perf, group `glPacket`): binding packets made at another
+		 * count are rebuilt.
+		 *
+		 * @private
+		 * @type {number}
+		 */
+		this._packetEpoch = 1;
+
+		/**
 		 * Shared GPU buffers of uniform array nodes (IWSDK perf, group `glSharedBuffers`): node -> entry
 		 * `{ bufferGPU, byteLength, words, refs }` (`words`: the buffer's contents as uploaded).
 		 *
@@ -1089,6 +1098,8 @@ class WebGLBackend extends Backend {
 		// a recorded draw may read the group's own buffer or the reused slot
 
 		if ( this._drawsDeferred === true ) this._flushDraws();
+
+		this._packetEpoch ++; // IWSDK perf (glPacket)
 
 		this.gl.deleteBuffer( bindingData.bufferGPU );
 
@@ -3159,6 +3170,8 @@ class WebGLBackend extends Backend {
 
 				const { textureGPU, glTextureType } = this.get( binding.texture );
 
+				if ( map.textureGPU !== textureGPU || map.glTextureType !== glTextureType ) this._packetEpoch ++; // IWSDK perf (glPacket)
+
 				map.textureGPU = textureGPU;
 				map.glTextureType = glTextureType;
 
@@ -3305,6 +3318,8 @@ class WebGLBackend extends Backend {
 
 		const uniformBufferData = this.get( uniformBuffer );
 
+		this._packetEpoch ++; // IWSDK perf (glPacket)
+
 		if ( uniformBufferData.bufferGPU === undefined && uniformBuffer.isUniformsGroup === true && this._uniformArena !== null && this._uniformArena.eager === true ) {
 
 			// IWSDK perf (glArena): a slot of the uniform arena, zeroed like a new buffer
@@ -3395,6 +3410,8 @@ class WebGLBackend extends Backend {
 			// IWSDK perf (glArena): the slot goes back to the arena (a reuse in this batch flushes first: the slot
 			// keeps the batch number of the draws that read it)
 
+			this._packetEpoch ++; // IWSDK perf (glPacket)
+
 			if ( uniformBuffer._glArenaSlot === uniformBufferData.arenaSlot ) {
 
 				// IWSDK perf (glAlias): the group gets its own buffer again
@@ -3415,6 +3432,8 @@ class WebGLBackend extends Backend {
 		}
 
 		if ( this._drawsDeferred === true ) this._flushDraws(); // IWSDK perf (glArena)
+
+		this._packetEpoch ++; // IWSDK perf (glPacket)
 
 		const shared = uniformBufferData.sharedBuffer;
 
@@ -4030,6 +4049,53 @@ class WebGLBackend extends Backend {
 
 			}
 
+			if ( this.renderer.iwsdkPerf.glPacket !== false ) {
+
+				// IWSDK perf (glPacket): the GL arguments of the bindings from one array
+
+				let packet = bindings._glPacket;
+
+				if ( packet === undefined || packet[ 0 ] !== this._packetEpoch ) packet = bindings._glPacket = this._makeBindingPacket( list );
+
+				const UNIFORM_BUFFER = gl.UNIFORM_BUFFER;
+				const deferred = this._drawsDeferred;
+				const batch = this._drawBatch;
+				const uniformBufferCount = packet[ 1 ];
+
+				let p = 2;
+
+				for ( let i = 0; i < uniformBufferCount; i ++, p += 4 ) {
+
+					const slot = packet[ p + 3 ];
+
+					if ( slot !== null ) {
+
+						if ( deferred === true ) slot.batch = batch;
+
+						state.bindBufferRange( UNIFORM_BUFFER, i, packet[ p ], packet[ p + 1 ], packet[ p + 2 ] );
+
+					} else {
+
+						state.bindBufferBase( UNIFORM_BUFFER, i, packet[ p ] );
+
+					}
+
+				}
+
+				const textureCount = packet[ p ];
+
+				p ++;
+
+				for ( let i = 0; i < textureCount; i ++, p += 2 ) {
+
+					state.bindTexture( packet[ p ], packet[ p + 1 ], gl.TEXTURE0 + i );
+
+				}
+
+				return;
+
+			}
+
 			const uniformBuffers = list.uniformBuffers;
 
 			for ( let i = 0, l = uniformBuffers.length; i < l; i ++ ) {
@@ -4126,6 +4192,48 @@ class WebGLBackend extends Backend {
 			}
 
 		}
+
+	}
+
+	/**
+	 * Makes the binding packet of a binding list (IWSDK perf, group `glPacket`): `[ epoch, uniform buffer count,
+	 * ( buffer, offset, size, slot ) per uniform buffer (an arena slot's range, or the whole buffer with a `null`
+	 * slot), texture count, ( target, texture ) per texture ]`.
+	 *
+	 * @private
+	 * @param {Object} list - The binding list (`bindings._glBindingList`).
+	 * @return {Array} The packet.
+	 */
+	_makeBindingPacket( list ) {
+
+		const packet = [ this._packetEpoch, list.uniformBuffers.length ];
+
+		for ( const binding of list.uniformBuffers ) {
+
+			let bindingData = binding._backendData;
+
+			if ( bindingData === null ) bindingData = binding._backendData = this.get( binding );
+
+			const slot = bindingData.arenaSlot;
+
+			if ( slot !== undefined ) packet.push( slot.chunk.buffer, slot.offset, slot.byteLength, slot );
+			else packet.push( bindingData.bufferGPU, 0, 0, null );
+
+		}
+
+		packet.push( list.textures.length );
+
+		for ( const binding of list.textures ) {
+
+			let bindingData = binding._backendData;
+
+			if ( bindingData === null ) bindingData = binding._backendData = this.get( binding );
+
+			packet.push( bindingData.glTextureType, bindingData.textureGPU );
+
+		}
+
+		return packet;
 
 	}
 

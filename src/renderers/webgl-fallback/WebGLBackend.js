@@ -1160,6 +1160,46 @@ class WebGLBackend extends Backend {
 	}
 
 	/**
+	 * perf3-gl `xrOwnDepth`: the backend's own depth texture for a multiview XR render target whose layer ignores depth
+	 * values (a 2D array texture with one layer per view, the render target's size), made on first use and when the
+	 * size changes, deleted with the render target.
+	 *
+	 * @param {XRRenderTarget} renderTarget - The XR render target.
+	 * @return {WebGLTexture} The depth texture.
+	 */
+	getXROwnDepthTexture( renderTarget ) {
+
+		const gl = this.gl;
+		const renderTargetData = this.get( renderTarget );
+		const width = renderTarget.width, height = renderTarget.height, layers = renderTarget.depth > 1 ? renderTarget.depth : 2;
+		const internalFormat = renderTarget.stencilBuffer ? gl.DEPTH24_STENCIL8 : gl.DEPTH_COMPONENT24;
+
+		let own = renderTargetData.xrOwnDepth;
+
+		if ( own === undefined || own.width !== width || own.height !== height || own.layers !== layers || own.internalFormat !== internalFormat ) {
+
+			if ( own !== undefined ) gl.deleteTexture( own.texture );
+			else renderTarget.addEventListener( 'dispose', () => {
+
+				const data = this.get( renderTarget );
+				if ( data.xrOwnDepth !== undefined ) gl.deleteTexture( data.xrOwnDepth.texture );
+				data.xrOwnDepth = undefined;
+
+			} );
+
+			const texture = gl.createTexture();
+			this.state.bindTexture( gl.TEXTURE_2D_ARRAY, texture );
+			gl.texStorage3D( gl.TEXTURE_2D_ARRAY, 1, internalFormat, width, height, layers );
+
+			own = renderTargetData.xrOwnDepth = { texture, width, height, layers, internalFormat };
+
+		}
+
+		return own.texture;
+
+	}
+
+	/**
 	 * Configures the given XR render target with external textures.
 	 *
 	 * This method is only relevant when using the WebXR Layers API.
@@ -3567,6 +3607,7 @@ class WebGLBackend extends Backend {
 						if ( renderTarget.multiview ) {
 
 							multiviewExt.framebufferTextureMultisampleMultiviewOVR( gl.FRAMEBUFFER, depthStyle, textureData.textureGPU, 0, samples, 0, 2 );
+							renderTargetContextData.xrDepthAttached = textureData.textureGPU; // perf3-gl `xrOwnDepth`
 
 						} else if ( useMultisampledRTT && descriptor.depthTexture.isArrayTexture !== true && descriptor.depthTexture.isCubeTexture !== true ) {
 
@@ -3609,7 +3650,13 @@ class WebGLBackend extends Backend {
 
 				const isRenderCameraDepthArray = this._isRenderCameraDepthArray( descriptor );
 
-				if ( isRenderCameraDepthArray ) {
+				// perf3-gl `xrOwnDepth`: a multiview XR target's own depth texture stays attached (re-attaching a
+				// multiview multisampled depth texture costs Adreno its per-bin visibility for that framebuffer); the
+				// single-layer attach below would replace it and is skipped with it.
+
+				const xrOwnDepthAttached = renderTarget.multiview === true && renderTargetContextData.xrOwnDepth !== undefined && renderTargetContextData.xrDepthAttached === renderTargetContextData.xrOwnDepth.texture && descriptor.depthTexture !== null && this.get( descriptor.depthTexture ).textureGPU === renderTargetContextData.xrOwnDepth.texture;
+
+				if ( isRenderCameraDepthArray && xrOwnDepthAttached === false ) {
 
 					state.bindFramebuffer( gl.FRAMEBUFFER, fb );
 
@@ -3671,7 +3718,12 @@ class WebGLBackend extends Backend {
 
 						if ( renderTarget.multiview ) {
 
-							multiviewExt.framebufferTextureMultisampleMultiviewOVR( gl.FRAMEBUFFER, depthStyle, textureData.textureGPU, 0, samples, 0, 2 );
+							if ( xrOwnDepthAttached === false ) {
+
+								multiviewExt.framebufferTextureMultisampleMultiviewOVR( gl.FRAMEBUFFER, depthStyle, textureData.textureGPU, 0, samples, 0, 2 );
+								renderTargetContextData.xrDepthAttached = textureData.textureGPU; // perf3-gl `xrOwnDepth`
+
+							}
 
 						} else if ( useMultisampledRTT ) {
 

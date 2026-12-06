@@ -1269,6 +1269,11 @@ class XRManager extends EventDispatcher {
 
 				}
 
+				// perf3-gl `xrClearOnAccess`: leave clearOnAccess at its default (true), as WebGLRenderer does. With
+				// false, Quest Browser renders heavy geometry into the foveated layer without per-bin visibility.
+
+				if ( renderer.iwsdkPerf !== undefined && renderer.iwsdkPerf.xrClearOnAccess === true ) delete projectionlayerInit.clearOnAccess;
+
 				this._glBinding = this.getBinding();
 				const glProjLayer = this._glBinding.createProjectionLayer( projectionlayerInit );
 				const layersArray = [ glProjLayer ];
@@ -1842,7 +1847,10 @@ function onAnimationFrame( time, frame ) {
 					backend.setXRRenderTargetTextures(
 						this._xrRenderTarget,
 						glSubImage.colorTexture,
-						( this._glProjLayer.ignoreDepthValues && ! this._useMultiview ) ? undefined : glSubImage.depthStencilTexture
+						( this._glProjLayer.ignoreDepthValues && ! this._useMultiview ) ? undefined :
+							// perf3-gl `xrOwnDepth`: a layer that ignores depth values gets the backend's own depth
+							// texture (attached once), as WebGLRenderer does, instead of the layer's.
+							( ( this._glProjLayer.ignoreDepthValues && this._renderer.iwsdkPerf !== undefined && this._renderer.iwsdkPerf.xrOwnDepth === true && backend.getXROwnDepthTexture !== undefined ) ? backend.getXROwnDepthTexture( this._xrRenderTarget ) : glSubImage.depthStencilTexture )
 					);
 
 				}

@@ -70,7 +70,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glUniforms',
 	'glPlan',
 	'glLookup',
-	'glAlloc' ];
+	'glAlloc',
+	'glShadowLean' ];
 
 function _iwsdkPerfFlags() {
 
@@ -404,6 +405,26 @@ class Renderer {
 		this._drawingPipeline = null;
 
 		this.drawingPipeline = new StandardDrawingPipeline();
+
+		/**
+		 * perf3-gl `glShadowLean`: the shadow render object function of the shadow map update in progress, set by
+		 * `ShadowNode.updateShadow()` when its renders may take the lean scene walk (see `_shadowLeanCollect()`).
+		 *
+		 * @private
+		 * @type {?Function}
+		 */
+		this._shadowLeanFunction = null;
+
+		/**
+		 * perf3-gl `glShadowLean`: the collected casters per call depth (object, geometry, material, group, clipping
+		 * context per item) and their occlusion test count.
+		 *
+		 * @private
+		 * @type {Array<Array>}
+		 */
+		this._shadowLeanLists = [];
+		this._shadowLeanOcclusion = 0;
+		this._shadowLeanLastOcclusion = null;
 
 		// internals
 
@@ -2069,6 +2090,17 @@ class Renderer {
 		const previousHandleObjectFunction = this._handleObjectFunction;
 		const previousRenderBundle = this._currentRenderBundle;
 
+		// perf3-gl `glShadowLean`: a shadow map render walks the scene for its casters only (see _shadowLeanCollect());
+		// renders nested in it take the full path
+
+		const shadowLeanFunction = this._shadowLeanFunction;
+		const shadowLean = shadowLeanFunction !== null && frameBufferTarget === null && this._renderObjectFunction === shadowLeanFunction &&
+			this._renderTarget !== null && this._mrt === null && camera.isArrayCamera !== true && this.opaque === true && this.transparent === true &&
+			scene.background === null && ( scene.backgroundNode === null || scene.backgroundNode === undefined ) &&
+			this._drawingPipeline.constructor === StandardDrawingPipeline && this.iwsdkPerf.glShadowLean === true;
+
+		this._shadowLeanFunction = null;
+
 		// a render nested in the recording of a render bundle draws its objects directly
 
 		this._currentRenderBundle = null;
@@ -2198,15 +2230,36 @@ class Renderer {
 		this._renderLists.update( nodeFrame.frameId );
 
 		const renderList = this._renderLists.get( scene, camera, this.lighting );
-		this.drawingPipeline.beginRenderList( renderList );
 
-		this.drawingPipeline.project( scene, camera, 0, renderList, renderContext.clippingContext );
+		let shadowLeanItems = null;
+		let shadowLeanCount = 0;
 
-		this.drawingPipeline.finishRenderList( renderList );
+		if ( shadowLean === true ) {
 
-		if ( this.sortObjects === true ) {
+			// perf3-gl `glShadowLean`: the casters, in scene order, no render list or sort
 
-			renderList.sort( this._opaqueSort, this._transparentSort );
+			shadowLeanItems = this._shadowLeanLists[ this._callDepth ] || ( this._shadowLeanLists[ this._callDepth ] = [] );
+
+			this._shadowLeanOcclusion = 0;
+			this._shadowLeanLastOcclusion = null;
+
+			shadowLeanCount = this._shadowLeanCollect( scene, camera, renderContext.clippingContext, shadowLeanItems, 0 );
+
+			this._shadowLeanLastOcclusion = null;
+
+		} else {
+
+			this.drawingPipeline.beginRenderList( renderList );
+
+			this.drawingPipeline.project( scene, camera, 0, renderList, renderContext.clippingContext );
+
+			this.drawingPipeline.finishRenderList( renderList );
+
+			if ( this.sortObjects === true ) {
+
+				renderList.sort( this._opaqueSort, this._transparentSort );
+
+			}
 
 		}
 
@@ -2243,7 +2296,7 @@ class Renderer {
 		renderContext.height >>= activeMipmapLevel;
 		renderContext.activeCubeFace = activeCubeFace;
 		renderContext.activeMipmapLevel = activeMipmapLevel;
-		renderContext.occlusionQueryCount = renderList.occlusionQueryCount;
+		renderContext.occlusionQueryCount = shadowLean === true ? this._shadowLeanOcclusion : renderList.occlusionQueryCount;
 		renderContext.fullscreenPass = scene.isQuadMesh === true;
 
 		//
@@ -2277,7 +2330,7 @@ class Renderer {
 
 		// perf3-gl `shadowsFirst`: shadow maps before the pass on the WebGL 2 backend (see _renderShadowsFirst())
 
-		if ( this.iwsdkPerf.shadowsFirst === true && this.backend.isWebGLBackend === true ) this._renderShadowsFirst( renderList, sceneRef, camera, renderContext );
+		if ( shadowLean === false && this.iwsdkPerf.shadowsFirst === true && this.backend.isWebGLBackend === true ) this._renderShadowsFirst( renderList, sceneRef, camera, renderContext );
 
 		this.backend.beginRender( renderContext );
 
@@ -2291,9 +2344,17 @@ class Renderer {
 			opaque: opaqueObjects
 		} = renderList;
 
-		if ( bundles.length > 0 ) this._renderBundles( bundles, sceneRef, lightsNode );
-		if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
-		if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
+		if ( shadowLean === true ) {
+
+			if ( shadowLeanCount > 0 ) this._renderShadowLean( shadowLeanItems, shadowLeanCount, camera, sceneRef, lightsNode );
+
+		} else {
+
+			if ( bundles.length > 0 ) this._renderBundles( bundles, sceneRef, lightsNode );
+			if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
+			if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
+
+		}
 
 		// finish render pass
 
@@ -2302,6 +2363,7 @@ class Renderer {
 		// restore render tree
 
 		nodeFrame.renderId = previousRenderId;
+		this._shadowLeanFunction = shadowLeanFunction;
 		this._currentRenderContext = previousRenderContext;
 		this._currentRenderObjectFunction = previousRenderObjectFunction;
 		this._handleObjectFunction = previousHandleObjectFunction;
@@ -2449,6 +2511,156 @@ class Renderer {
 		}
 
 		shadowNodes.length = 0;
+
+	}
+
+	/**
+	 * Collects the shadow casters of a shadow map render (IWSDK perf, perf3-gl group `glShadowLean`, WebGL 2 backend):
+	 * the objects `StandardDrawingPipeline.project()` would put into the render list and the shadow render object
+	 * function would draw (visible, layer test against the shadow camera, `castShadow`, frustum test, visible
+	 * material), with the same LOD updates and clipping group contexts, in scene order. Lights and the projected depth
+	 * are not needed: the map is not sorted, and the shadow material is unlit.
+	 *
+	 * @private
+	 * @param {Object3D} object - The 3D object to walk.
+	 * @param {Camera} camera - The shadow camera.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @param {Array} items - The item array (5 entries per item).
+	 * @param {number} count - The number of items so far.
+	 * @return {number} The number of items.
+	 */
+	_shadowLeanCollect( object, camera, clippingContext, items, count ) {
+
+		if ( object.visible === false ) return count;
+
+		if ( object.layers.test( camera.layers ) ) {
+
+			if ( object.isGroup ) {
+
+				if ( object.isClippingGroup && object.enabled ) clippingContext = clippingContext.getGroupContext( object );
+
+			} else if ( object.isLOD ) {
+
+				if ( object.autoUpdate === true ) object.update( camera );
+
+			} else if ( object.castShadow === true && object.isLight !== true && object.isLineLoop !== true && ( object.isMesh || object.isLine || object.isPoints || object.isSprite ) ) {
+
+				if ( this._drawingPipeline.isCulled( object, camera ) === false ) {
+
+					const { geometry, material } = object;
+
+					if ( Array.isArray( material ) ) {
+
+						const groups = geometry.groups;
+
+						for ( let i = 0, l = groups.length; i < l; i ++ ) {
+
+							const group = groups[ i ];
+							const groupMaterial = material[ group.materialIndex ];
+
+							if ( groupMaterial && groupMaterial.visible ) count = this._shadowLeanPush( items, count, object, geometry, groupMaterial, group, clippingContext );
+
+						}
+
+					} else if ( material.visible ) {
+
+						count = this._shadowLeanPush( items, count, object, geometry, material, null, clippingContext );
+
+					}
+
+				}
+
+			}
+
+		}
+
+		const children = object.children;
+
+		for ( let i = 0, l = children.length; i < l; i ++ ) {
+
+			count = this._shadowLeanCollect( children[ i ], camera, clippingContext, items, count );
+
+		}
+
+		return count;
+
+	}
+
+	/**
+	 * Adds a caster to the lean shadow list (perf3-gl `glShadowLean`).
+	 *
+	 * @private
+	 * @param {Array} items - The item array.
+	 * @param {number} count - The number of items so far.
+	 * @param {Object3D} object - The 3D object.
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Material} material - The material.
+	 * @param {?Object} group - The geometry group.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @return {number} The number of items.
+	 */
+	_shadowLeanPush( items, count, object, geometry, material, group, clippingContext ) {
+
+		if ( object.occlusionTest === true && this._shadowLeanLastOcclusion !== object ) {
+
+			this._shadowLeanOcclusion ++;
+			this._shadowLeanLastOcclusion = object;
+
+		}
+
+		const i = count * 5;
+
+		items[ i ] = object;
+		items[ i + 1 ] = geometry;
+		items[ i + 2 ] = material;
+		items[ i + 3 ] = group;
+		items[ i + 4 ] = clippingContext;
+
+		return count + 1;
+
+	}
+
+	/**
+	 * Draws the lean shadow list (perf3-gl `glShadowLean`) through the shadow render object function, as
+	 * `_renderObjects()` / `_renderTransparents()` do; transmissive double-sided casters get their back side and front
+	 * side passes. The references are released afterwards.
+	 *
+	 * @private
+	 * @param {Array} items - The item array.
+	 * @param {number} count - The number of items.
+	 * @param {Camera} camera - The shadow camera.
+	 * @param {Scene} scene - The scene.
+	 * @param {LightsNode} lightsNode - The lights node of the scene.
+	 */
+	_renderShadowLean( items, count, camera, scene, lightsNode ) {
+
+		const renderObjectFunction = this._currentRenderObjectFunction;
+
+		for ( let i = 0, il = count * 5; i < il; i += 5 ) {
+
+			const object = items[ i ];
+			const geometry = items[ i + 1 ];
+			const material = items[ i + 2 ];
+			const group = items[ i + 3 ];
+			const clippingContext = items[ i + 4 ];
+
+			if ( material.side === DoubleSide && material.forceSinglePass === false && ( material.transmission > 0 || ( material.transmissionNode && material.transmissionNode.isNode ) ) ) {
+
+				material.side = BackSide;
+				renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, 'backSide' );
+				material.side = FrontSide;
+				renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, null );
+				material.side = DoubleSide;
+
+			} else {
+
+				renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, null );
+
+			}
+
+		}
+
+		items.fill( null, 0, count * 5 );
 
 	}
 

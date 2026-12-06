@@ -687,6 +687,17 @@ class ShadowNode extends ShadowBaseNode {
 
 		renderer.setRenderObjectFunction( this.getShadowRenderObjectFunction( renderer, this.shadow || this.light.shadow ) );
 
+		// perf3-gl `glShadowLean`: the renders of this update may walk the scene for casters only (depth-only map)
+
+		const previousShadowLeanFunction = renderer._shadowLeanFunction;
+
+		if ( previousShadowLeanFunction !== undefined ) {
+
+			renderer._shadowLeanFunction = ( renderer.iwsdkPerf.glShadowLean === true && renderer.backend.isWebGLBackend === true &&
+				shadowType !== VSMShadowMap && renderer.shadowMap.transmitted !== true ) ? renderer.getRenderObjectFunction() : null;
+
+		}
+
 		renderer.setClearColor( 0x000000, 0 );
 
 		renderer.setRenderTarget( shadowMap );
@@ -697,6 +708,8 @@ class ShadowNode extends ShadowBaseNode {
 		scene.matrixWorldAutoUpdate = false;
 
 		this.renderShadow( frame );
+
+		if ( previousShadowLeanFunction !== undefined ) renderer._shadowLeanFunction = previousShadowLeanFunction;
 
 		scene.matrixWorldAutoUpdate = currentMatrixWorldAutoUpdate;
 

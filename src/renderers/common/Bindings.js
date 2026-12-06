@@ -332,6 +332,7 @@ class Bindings extends DataMap {
 		}
 
 		const groups = plan.groups;
+		const inline = this.backend.renderer.iwsdkPerf.glPlan !== false; // IWSDK perf (glPlan)
 
 		for ( let g = 0, gl = groups.length; g < gl; g ++ ) {
 
@@ -342,15 +343,100 @@ class Bindings extends DataMap {
 
 			let updated = false;
 
+			// IWSDK perf (glPlan): the group's value mirror and buffer, read once
+
+			const a = inline === true ? binding.values : null;
+			const b = inline === true ? binding.buffer : null;
+
 			for ( let i = 0, l = uniforms.length; i < l; i ++ ) {
 
 				// the update method updateByType() would pick
 
 				const uniform = uniforms[ i ];
+				const kind = kinds[ i ];
+
+				if ( inline === true && kind === 6 ) {
+
+					// IWSDK perf (glPlan): UniformsGroup.updateMatrix4() inline
+
+					const e = uniform.getValue().elements;
+					const o = uniform.offset;
+
+					let k = 0;
+
+					while ( k < 16 && a[ o + k ] === e[ k ] ) k ++;
+
+					if ( k < 16 ) {
+
+						for ( ; k < 16; k ++ ) b[ o + k ] = a[ o + k ] = e[ k ];
+
+						binding.addUniformUpdateRange( uniform );
+
+						updated = true;
+
+					}
+
+					continue;
+
+				}
+
+				if ( inline === true && kind === 5 ) {
+
+					// IWSDK perf (glPlan): UniformsGroup.updateMatrix3() inline (columns padded to vec4)
+
+					const e = uniform.getValue().elements;
+					const o = uniform.offset;
+
+					if ( a[ o ] !== e[ 0 ] || a[ o + 1 ] !== e[ 1 ] || a[ o + 2 ] !== e[ 2 ] ||
+						a[ o + 4 ] !== e[ 3 ] || a[ o + 5 ] !== e[ 4 ] || a[ o + 6 ] !== e[ 5 ] ||
+						a[ o + 8 ] !== e[ 6 ] || a[ o + 9 ] !== e[ 7 ] || a[ o + 10 ] !== e[ 8 ] ) {
+
+						b[ o ] = a[ o ] = e[ 0 ];
+						b[ o + 1 ] = a[ o + 1 ] = e[ 1 ];
+						b[ o + 2 ] = a[ o + 2 ] = e[ 2 ];
+						b[ o + 4 ] = a[ o + 4 ] = e[ 3 ];
+						b[ o + 5 ] = a[ o + 5 ] = e[ 4 ];
+						b[ o + 6 ] = a[ o + 6 ] = e[ 5 ];
+						b[ o + 8 ] = a[ o + 8 ] = e[ 6 ];
+						b[ o + 9 ] = a[ o + 9 ] = e[ 7 ];
+						b[ o + 10 ] = a[ o + 10 ] = e[ 8 ];
+
+						binding.addUniformUpdateRange( uniform );
+
+						updated = true;
+
+					}
+
+					continue;
+
+				}
+
+				if ( inline === true && kind === 0 ) {
+
+					// IWSDK perf (glPlan): UniformsGroup.updateNumber() inline
+
+					let v = uniform.getValue();
+					const o = uniform.offset;
+
+					if ( typeof v === 'boolean' && binding._fastRanges === true ) v = v === true ? 1 : 0;
+
+					if ( a[ o ] !== v ) {
+
+						binding._getBufferForType( uniform.getType() )[ o ] = a[ o ] = v;
+
+						binding.addUniformUpdateRange( uniform );
+
+						updated = true;
+
+					}
+
+					continue;
+
+				}
 
 				let changed;
 
-				switch ( kinds[ i ] ) {
+				switch ( kind ) {
 
 					case 6: changed = binding.updateMatrix4( uniform ); break;
 					case 5: changed = binding.updateMatrix3( uniform ); break;

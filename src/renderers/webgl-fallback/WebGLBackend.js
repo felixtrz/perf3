@@ -2978,7 +2978,11 @@ class WebGLBackend extends Backend {
 
 		if ( binding.isUniformsGroup || binding.isUniformBuffer ) {
 
-			const bindingData = this.get( binding );
+			// IWSDK perf (glPlan): the backend data the binding keeps (cleared when its buffer is destroyed)
+
+			let bindingData = this.renderer.iwsdkPerf.glPlan !== false ? binding._backendData : null;
+
+			if ( bindingData === null || bindingData === undefined ) bindingData = this.get( binding );
 
 			if ( bindingData.arenaSlot !== undefined ) {
 

@@ -25,6 +25,14 @@
 		</script>
 	</head>
 	<body style="margin: 0; background: #111">
-		<script type="module" src="./cases.js"></script>
+		<script type="module">
+
+			// suite: perf3 (cases.js, the default) or gl (gl-cases.js, the WebGL 2 backend changes)
+
+			const suite = new URLSearchParams( location.search ).get( 'suite' );
+
+			await import( suite === 'gl' ? './gl-cases.js' : './cases.js' );
+
+		</script>
 	</body>
 </html>

@@ -1,16 +1,21 @@
 /**
- * Runs the perf3 (IWSDK) fork tests in cases.js in headless Chrome (SwiftShader WebGPU and WebGL 2), once per
- * backend and perf mode, and checks that the pixel cases render the same in every mode.
+ * Runs the perf3 (IWSDK) fork tests in headless Chrome (SwiftShader WebGPU and WebGL 2), once per suite, backend and
+ * perf mode, and checks that every case that returns a pixel hash renders the same in every mode.
  *
  * usage: node test/iwsdk/run.js [--three <three package dir>] [--chrome <chrome binary>] [--iwer <iwer build dir>]
- *        [--backends webgpu,webgl] [--modes fast,verify,original] [--case <name>] [--json <out.json>]
+ *        [--suites perf3,gl] [--backends webgpu,webgl] [--modes <modes>] [--case <name>] [--json <out.json>]
  *
  * --three defaults to this repository (run `npm run build` first). --chrome defaults to $CHROME, then to
  * puppeteer's Chrome. The XR cases need an IWER build with XRGPUBinding emulation (--iwer, or $IWER: the `build`
  * directory of immersive-web-emulation-runtime/packages/iwer); without one they are skipped.
  *
- * Modes: fast = every perf group on (default), verify = fast and original change detection side by side,
- * original = every perf group off (three's code paths).
+ * Suites: perf3 = cases.js (multiview, fixes, the perf groups' change detection and refreshes), gl = gl-cases.js
+ * (the WebGL 2 backend changes from IWSDK's perf3-gl).
+ *
+ * Modes (--modes applies to every suite; by default each suite runs its list in SUITES):
+ * fast / on = every perf group on (the default flags), verify = fast and original change detection side by side,
+ * original = every perf group off (three's code paths), off = the perf3-gl groups off, and single-group variants:
+ * eager / orphan / subdata (glArena variants), noDraw, noShared, noCpu2, noShadowLean, kick0, noArena2.
  */
 
 import fs from 'node:fs';
@@ -29,26 +34,56 @@ function opt( name, fallback ) {
 
 }
 
+const GL_VARIANTS = [ 'eager', 'noDraw', 'noShared', 'noCpu2', 'noShadowLean', 'kick0', 'noArena2' ];
+
+const SUITES = {
+	perf3: [ 'fast', 'verify', 'original', ...GL_VARIANTS ],
+	gl: [ 'on', 'off', 'original', 'verify', 'subdata', 'orphan', ...GL_VARIANTS ]
+};
+
+// perf3-gl groups by area (see PERF3.md)
+const CPU2 = { glUniforms: false, glPlan: false, glLookup: false, glAlloc: false };
+const ARENA2 = { glAlias: false, glState: false, glPacket: false, glDirect: false, glPlanShare: false, glSort: false, glGroupSkip: false, glFlat: false };
+const GL_OFF = { shadowsFirst: false, mvLights: false, mvHemi: false, xrClearOnAccess: false, xrOwnDepth: false, glArena: false, glDraw: false, glSharedBuffers: false, ...CPU2, glShadowLean: false, glKick: false, ...ARENA2 };
+
+// globalThis.__iwsdkPerf per mode (page.html parses it); null: not set
+const PERF = {
+	fast: null,
+	on: null,
+	verify: 'verify',
+	original: '0',
+	off: GL_OFF,
+	eager: { glArena: 'eager' },
+	orphan: { glArena: 'orphan' },
+	subdata: { glArena: 'subdata' },
+	noDraw: { glDraw: false },
+	noShared: { glSharedBuffers: false },
+	noCpu2: CPU2,
+	noShadowLean: { glShadowLean: false, glKick: false },
+	kick0: { glKick: '0/8' },
+	noArena2: ARENA2
+};
+
 const threeDir = path.resolve( opt( 'three', path.join( here, '../..' ) ) );
 const chrome = opt( 'chrome', process.env.CHROME || undefined );
 const iwerDir = opt( 'iwer', process.env.IWER || null );
+const suites = opt( 'suites', 'perf3,gl' ).split( ',' );
 const backends = opt( 'backends', 'webgpu,webgl' ).split( ',' );
-const modes = opt( 'modes', 'fast,verify,original' ).split( ',' );
+const modesOption = opt( 'modes', null );
 const onlyCase = opt( 'case', null );
 const jsonOut = opt( 'json', null );
-const perfParam = { fast: null, verify: 'verify', original: '0' };
 
-const PIXEL_CASES = [
-	'pixels',
-	'pixels: bundle group',
-	'pixels: two render contexts',
-	'pixels: frame-group uniform in a nested render context',
-	'pixels: moving objects, node uniforms and changes every frame',
-	'pixels: uniform arena growth and slot reuse',
-	'pixels: moving objects in render bundles',
-	'xr pixels (msaa)',
-	'xr pixels (no msaa)'
-];
+for ( const suite of suites ) {
+
+	if ( SUITES[ suite ] === undefined ) throw new Error( `unknown suite ${ suite }` );
+
+}
+
+for ( const mode of modesOption ? modesOption.split( ',' ) : [] ) {
+
+	if ( PERF[ mode ] === undefined ) throw new Error( `unknown mode ${ mode }` );
+
+}
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json' };
 
@@ -117,37 +152,44 @@ let failed = 0;
 
 try {
 
-	for ( const backend of backends ) {
+	for ( const suite of suites ) {
 
-		for ( const mode of modes ) {
+		const modes = modesOption ? modesOption.split( ',' ) : SUITES[ suite ];
 
-			const params = new URLSearchParams( { backend, mode } );
-			if ( perfParam[ mode ] !== null ) params.set( 'perf', perfParam[ mode ] );
-			if ( onlyCase ) params.set( 'case', onlyCase );
+		for ( const backend of backends ) {
 
-			const page = await browser.newPage();
-			page.on( 'pageerror', ( error ) => console.error( `[${ backend } ${ mode }] ${ error.message }` ) );
-			await page.goto( `${ base }/page.html?${ params }` );
+			for ( const mode of modes ) {
 
-			let state;
+				const params = new URLSearchParams( { suite, backend, mode } );
+				const perf = PERF[ mode ];
+				if ( perf !== null ) params.set( 'perf', typeof perf === 'string' ? perf : JSON.stringify( perf ) );
+				if ( onlyCase ) params.set( 'case', onlyCase );
 
-			try {
+				const page = await browser.newPage();
+				page.on( 'pageerror', ( error ) => console.error( `[${ suite } ${ backend } ${ mode }] ${ error.message }` ) );
+				await page.goto( `${ base }/page.html?${ params }` );
 
-				await page.waitForFunction( () => window.__tests && window.__tests.done, { timeout: 300000, polling: 250 } );
-				state = await page.evaluate( () => window.__tests );
+				let state;
 
-			} catch ( error ) {
+				try {
 
-				state = { results: [ { name: '(page)', status: 'fail', detail: String( error ) } ] };
+					await page.waitForFunction( () => window.__tests && window.__tests.done, { timeout: 300000, polling: 250 } );
+					state = await page.evaluate( () => window.__tests );
 
-			}
+				} catch ( error ) {
 
-			await page.close();
+					state = { results: [ { name: '(page)', status: 'fail', detail: String( error ) } ] };
 
-			for ( const result of state.results ) {
+				}
 
-				if ( result.status === 'fail' ) failed ++;
-				runs.push( { backend, mode, ...result } );
+				await page.close();
+
+				for ( const result of state.results ) {
+
+					if ( result.status === 'fail' ) failed ++;
+					runs.push( { suite, backend, mode, ...result } );
+
+				}
 
 			}
 
@@ -162,22 +204,29 @@ try {
 
 }
 
-// pixels must not depend on the perf mode
+// pixels must not depend on the perf mode: every case that returned detail.hash, per suite and backend
 
-for ( const backend of backends ) {
+for ( const suite of suites ) {
 
-	for ( const name of PIXEL_CASES ) {
+	for ( const backend of backends ) {
 
-		const hashes = runs
-			.filter( ( r ) => r.backend === backend && r.name === name && r.status === 'pass' && r.detail && r.detail.hash )
-			.map( ( r ) => `${ r.mode }:${ r.detail.hash }` );
+		const same = ( r ) => r.suite === suite && r.backend === backend;
+		const names = new Set( runs.filter( ( r ) => same( r ) && r.detail && r.detail.hash ).map( ( r ) => r.name ) );
 
-		if ( hashes.length < 2 ) continue;
+		for ( const name of names ) {
 
-		const identical = new Set( hashes.map( ( h ) => h.split( ':' )[ 1 ] ) ).size === 1;
-		if ( identical === false ) failed ++;
+			const hashes = runs
+				.filter( ( r ) => same( r ) && r.name === name && r.status === 'pass' && r.detail && r.detail.hash )
+				.map( ( r ) => `${ r.mode }:${ r.detail.hash }` );
 
-		runs.push( { backend, mode: '*', name: `${ name }: identical across modes`, status: identical ? 'pass' : 'fail', detail: hashes.join( ' ' ) } );
+			if ( hashes.length < 2 ) continue;
+
+			const identical = new Set( hashes.map( ( h ) => h.slice( h.indexOf( ':' ) + 1 ) ) ).size === 1;
+			if ( identical === false ) failed ++;
+
+			runs.push( { suite, backend, mode: '*', name: `${ name }: identical across modes`, status: identical ? 'pass' : 'fail', detail: hashes.join( ' ' ) } );
+
+		}
 
 	}
 
@@ -191,7 +240,7 @@ for ( const r of runs ) {
 	if ( r.status === 'fail' ) detail = `\n      ${ String( r.detail ).split( '\n' ).slice( 0, 4 ).join( '\n      ' ) }`;
 	else if ( r.detail ) detail = ` ${ JSON.stringify( r.detail ) }`;
 
-	console.log( `${ r.status.padEnd( 7 ) } ${ r.backend.padEnd( 6 ) } ${ r.mode.padEnd( 8 ) } ${ r.name }${ detail }` );
+	console.log( `${ r.status.padEnd( 7 ) } ${ r.suite.padEnd( 5 ) } ${ r.backend.padEnd( 6 ) } ${ r.mode.padEnd( 12 ) } ${ r.name }${ detail }` );
 
 }
 

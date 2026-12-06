@@ -1,4 +1,5 @@
-> **perf3** is three.js r187 with WebGPU XR multiview, WebXR fixes and per-frame CPU savings for the
+> **perf3** is three.js r187 with WebGPU XR multiview, WebXR fixes and per-frame CPU and GPU savings (WebGPU and
+> WebGL 2 backends of `WebGPURenderer`) for the
 > [Immersive Web SDK](https://github.com/facebook/immersive-web-sdk). Install it in place of three:
 > `"three": "npm:perf3@~0.187.0"`. What changes, how to turn it off and how the fork is maintained:
 > [PERF3.md](https://github.com/felixtrz/perf3/blob/iwsdk/r187/PERF3.md). Everything below is three.js's own README.

@@ -14,6 +14,7 @@ jobs:
   test:
     name: Lint, build, unit and perf3 tests
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Git checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -37,7 +38,7 @@ jobs:
       - name: Unit tests
         run: npm run test-unit
 
-      - name: perf3 tests (WebGPU and WebGL 2, every perf mode)
+      - name: perf3 tests (perf3 and gl suites, WebGPU and WebGL 2, every perf mode)
         run: npm run test-perf3 -- --json perf3-results.json
 
       - name: Upload perf3 results

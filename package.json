@@ -1,6 +1,6 @@
 {
   "name": "perf3",
-  "version": "0.187.0",
+  "version": "0.187.1",
   "threeVersion": "0.187.0",
   "description": "three.js with WebXR and performance patches for the Immersive Web SDK (based on three r187)",
   "type": "module",

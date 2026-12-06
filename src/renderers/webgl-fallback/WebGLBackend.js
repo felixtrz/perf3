@@ -980,6 +980,25 @@ class WebGLBackend extends Backend {
 	}
 
 	/**
+	 * Marks elements [lo, hi) of a uniform group whose buffer is a view of its arena slot as written (IWSDK perf,
+	 * group `glDirect`): uploaded with the batch.
+	 *
+	 * @private
+	 * @param {UniformsGroup} binding - The uniform group.
+	 * @param {number} lo - The first changed element.
+	 * @param {number} hi - The end of the changed elements (exclusive).
+	 */
+	_markArenaWrite( binding, lo, hi ) {
+
+		const slot = binding._glArenaSlot;
+
+		this._uniformArena.markDirty( slot.chunk, slot.offset + lo * 4, slot.offset + hi * 4 );
+
+		this._drawsDeferred = true;
+
+	}
+
+	/**
 	 * Writes a uniform group into its arena slot (IWSDK perf, group `glArena`): the changed elements (from the
 	 * first to the last update range) or the whole group. Flushes first if a recorded draw reads the slot.
 	 *

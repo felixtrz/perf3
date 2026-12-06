@@ -5,6 +5,90 @@ import { hashString } from '../../nodes/core/NodeUtils.js';
 const _cacheKeyIds = [];
 
 /**
+ * Whether two arrays (or typed arrays) hold the same elements (IWSDK perf, group `glPlanShare`).
+ *
+ * @private
+ * @param {Array|TypedArray} a - The first array.
+ * @param {Array|TypedArray} b - The second array.
+ * @return {boolean} Whether they hold the same elements.
+ */
+function _sameElements( a, b ) {
+
+	if ( a.length !== b.length ) return false;
+
+	for ( let i = 0; i < a.length; i ++ ) {
+
+		if ( a[ i ] !== b[ i ] ) return false;
+
+	}
+
+	return true;
+
+}
+
+/**
+ * Makes a new refresh plan share the arrays of the first plan of its node builder state where they hold the same
+ * elements (IWSDK perf, group `glPlanShare`): update nodes, their kinds and update types, and per group (by index)
+ * the uniforms and their kinds. The first plan's arrays are kept on the node builder state.
+ *
+ * @private
+ * @param {NodeBuilderState} nodeBuilderState - The render object's node builder state.
+ * @param {Object} plan - The new plan.
+ * @return {Object} The plan.
+ */
+function _sharePlanArrays( nodeBuilderState, plan ) {
+
+	const shared = nodeBuilderState._glSharedPlan;
+
+	if ( shared === undefined ) {
+
+		nodeBuilderState._glSharedPlan = {
+			nodes: plan.nodes,
+			once: plan.once,
+			types: plan.types,
+			groups: plan.groups.map( ( group ) => ( { uniforms: group.uniforms, transformUniforms: group.transformUniforms, kinds: group.kinds, transformKinds: group.transformKinds } ) )
+		};
+
+		return plan;
+
+	}
+
+	if ( _sameElements( shared.nodes, plan.nodes ) && _sameElements( shared.once, plan.once ) && _sameElements( shared.types, plan.types ) ) {
+
+		plan.nodes = shared.nodes;
+		plan.once = shared.once;
+		plan.types = shared.types;
+
+	}
+
+	const groups = plan.groups;
+
+	for ( let g = 0; g < groups.length && g < shared.groups.length; g ++ ) {
+
+		const group = groups[ g ];
+		const sharedGroup = shared.groups[ g ];
+
+		if ( _sameElements( sharedGroup.uniforms, group.uniforms ) && _sameElements( sharedGroup.kinds, group.kinds ) ) {
+
+			group.uniforms = sharedGroup.uniforms;
+			group.kinds = sharedGroup.kinds;
+
+		}
+
+		if ( _sameElements( sharedGroup.transformUniforms, group.transformUniforms ) && _sameElements( sharedGroup.transformKinds, group.transformKinds ) ) {
+
+			group.transformUniforms = sharedGroup.transformUniforms;
+			group.transformKinds = sharedGroup.transformKinds;
+
+		}
+
+	}
+
+	return plan;
+
+}
+
+/**
  * This renderer module manages the bindings of the renderer.
  *
  * @private
@@ -333,6 +417,7 @@ class Bindings extends DataMap {
 
 		const groups = plan.groups;
 		const inline = this.backend.renderer.iwsdkPerf.glPlan !== false; // IWSDK perf (glPlan)
+		const directOn = inline === true && this.backend.renderer.iwsdkPerf.glDirect !== false; // IWSDK perf (glDirect)
 
 		for ( let g = 0, gl = groups.length; g < gl; g ++ ) {
 
@@ -346,6 +431,14 @@ class Bindings extends DataMap {
 			if ( binding._glArenaSlot !== null ) this.backend._beforeArenaWrite( binding._glArenaSlot );
 
 			let updated = false;
+
+			// IWSDK perf (glDirect): the changed elements of the inline writes [lo, hi), no update ranges
+
+			const direct = directOn === true && binding._glArenaSlot !== null;
+
+			let lo = Infinity;
+			let hi = 0;
+			let ranged = false;
 
 			// IWSDK perf (glPlan): the group's value mirror and buffer, read once
 
@@ -374,7 +467,12 @@ class Bindings extends DataMap {
 
 						for ( ; k < 16; k ++ ) b[ o + k ] = a[ o + k ] = e[ k ];
 
-						binding.addUniformUpdateRange( uniform );
+						if ( direct === true ) {
+
+							if ( o < lo ) lo = o;
+							if ( o + 16 > hi ) hi = o + 16;
+
+						} else binding.addUniformUpdateRange( uniform );
 
 						updated = true;
 
@@ -405,7 +503,12 @@ class Bindings extends DataMap {
 						b[ o + 9 ] = a[ o + 9 ] = e[ 7 ];
 						b[ o + 10 ] = a[ o + 10 ] = e[ 8 ];
 
-						binding.addUniformUpdateRange( uniform );
+						if ( direct === true ) {
+
+							if ( o < lo ) lo = o;
+							if ( o + 11 > hi ) hi = o + 11;
+
+						} else binding.addUniformUpdateRange( uniform );
 
 						updated = true;
 
@@ -428,7 +531,12 @@ class Bindings extends DataMap {
 
 						binding._getBufferForType( uniform.getType() )[ o ] = a[ o ] = v;
 
-						binding.addUniformUpdateRange( uniform );
+						if ( direct === true ) {
+
+							if ( o < lo ) lo = o;
+							if ( o + 1 > hi ) hi = o + 1;
+
+						} else binding.addUniformUpdateRange( uniform );
 
 						updated = true;
 
@@ -451,15 +559,38 @@ class Bindings extends DataMap {
 
 				}
 
-				if ( changed === true ) updated = true;
+				if ( changed === true ) {
+
+					updated = true;
+					ranged = true;
+
+				}
 
 			}
 
 			if ( updated === true ) {
 
-				this.backend.updateBinding( binding );
+				if ( direct === true ) {
 
-				binding.clearUpdateRanges();
+					// IWSDK perf (glDirect)
+
+					if ( lo < hi ) this.backend._markArenaWrite( binding, lo, hi );
+
+					if ( ranged === true ) {
+
+						this.backend.updateBinding( binding );
+
+						binding.clearUpdateRanges();
+
+					}
+
+				} else {
+
+					this.backend.updateBinding( binding );
+
+					binding.clearUpdateRanges();
+
+				}
 
 			}
 
@@ -765,6 +896,19 @@ class Bindings extends DataMap {
 
 		if ( geometry.index !== null && this.attributes.isDynamic( geometry.index ) ) staticGeometry = false;
 		if ( geometry.indirect !== null && geometry.indirect !== undefined ) staticGeometry = false;
+
+		// IWSDK perf (glPlanShare): the arrays of the node builder state's first plan where they hold the same
+
+		if ( this.backend.renderer.iwsdkPerf.glPlanShare !== false ) return _sharePlanArrays( nodeBuilderState, {
+			nodes,
+			once: new Uint8Array( once ),
+			types,
+			groups,
+			textures,
+			attributes: staticGeometry ? attributes : null,
+			updateBefore: nodeBuilderState.updateBeforeNodes.length > 0,
+			updateAfter: nodeBuilderState.updateAfterNodes.length > 0
+		} );
 
 		return {
 			nodes,

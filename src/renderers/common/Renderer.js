@@ -77,7 +77,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glState',
 	'glPacket',
 	'glDirect',
-	'glPlanShare' ];
+	'glPlanShare',
+	'glSort' ];
 
 function _iwsdkPerfFlags() {
 
@@ -2263,7 +2264,7 @@ class Renderer {
 
 			if ( this.sortObjects === true ) {
 
-				renderList.sort( this._opaqueSort, this._transparentSort );
+				renderList.sort( this._opaqueSort, this._transparentSort, this.iwsdkPerf.glSort !== false );
 
 			}
 

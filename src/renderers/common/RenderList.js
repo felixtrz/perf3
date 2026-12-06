@@ -269,7 +269,9 @@ class RenderList {
 				renderOrder: object.renderOrder,
 				z: z,
 				group: group,
-				clippingContext: clippingContext
+				clippingContext: clippingContext,
+				_order: this.renderItemsIndex, // IWSDK perf (glSort): push order
+				_rank: - 1 // IWSDK perf (glSort): position after the last sort of its list
 			};
 
 			this.renderItems[ this.renderItemsIndex ] = renderItem;
@@ -285,6 +287,7 @@ class RenderList {
 			renderItem.z = z;
 			renderItem.group = group;
 			renderItem.clippingContext = clippingContext;
+			renderItem._order = this.renderItemsIndex; // IWSDK perf (glSort)
 
 		}
 
@@ -397,11 +400,94 @@ class RenderList {
 	 * @param {?function(any, any): number} customOpaqueSort - A custom sort function for opaque objects.
 	 * @param {?function(any, any): number} customTransparentSort -  A custom sort function for transparent objects.
 	 */
-	sort( customOpaqueSort, customTransparentSort ) {
+	sort( customOpaqueSort, customTransparentSort, presort = false ) {
+
+		if ( presort === true ) {
+
+			// IWSDK perf (glSort): default comparators start from the previous order (see _sortFromRanks())
+
+			if ( this.opaque.length > 1 ) {
+
+				if ( customOpaqueSort ) this.opaque.sort( customOpaqueSort );
+				else this._sortFromRanks( this.opaque, painterSortOrdered );
+
+			}
+
+			if ( this.transparentDoublePass.length > 1 ) {
+
+				if ( customTransparentSort ) this.transparentDoublePass.sort( customTransparentSort );
+				else this._sortFromRanks( this.transparentDoublePass, reversePainterSortOrdered );
+
+			}
+
+			if ( this.transparent.length > 1 ) {
+
+				if ( customTransparentSort ) this.transparent.sort( customTransparentSort );
+				else this._sortFromRanks( this.transparent, reversePainterSortOrdered );
+
+			}
+
+			return;
+
+		}
 
 		if ( this.opaque.length > 1 ) this.opaque.sort( customOpaqueSort || painterSortStable );
 		if ( this.transparentDoublePass.length > 1 ) this.transparentDoublePass.sort( customTransparentSort || reversePainterSortStable );
 		if ( this.transparent.length > 1 ) this.transparent.sort( customTransparentSort || reversePainterSortStable );
+
+	}
+
+	/**
+	 * Sorts a list with a total order comparator, starting from the order its render items had after their last sort
+	 * (IWSDK perf, group `glSort`): items with a rank inside the list take that position, the others follow in list
+	 * order, then the list is sorted and the ranks updated. A total order gives the same result from any start.
+	 *
+	 * @private
+	 * @param {Array<Object>} list - The render items.
+	 * @param {Function} compare - The comparator (a total order).
+	 */
+	_sortFromRanks( list, compare ) {
+
+		const n = list.length;
+		const ranked = this._sortRanked || ( this._sortRanked = [] );
+		const rest = this._sortRest || ( this._sortRest = [] );
+
+		for ( let i = 0; i < n; i ++ ) ranked[ i ] = null;
+
+		let restCount = 0;
+
+		for ( let i = 0; i < n; i ++ ) {
+
+			const item = list[ i ];
+			const rank = item._rank;
+
+			if ( rank >= 0 && rank < n && ranked[ rank ] === null ) ranked[ rank ] = item;
+			else rest[ restCount ++ ] = item;
+
+		}
+
+		let k = 0;
+
+		for ( let i = 0; i < n; i ++ ) {
+
+			const item = ranked[ i ];
+
+			if ( item !== null ) list[ k ++ ] = item;
+
+			ranked[ i ] = null;
+
+		}
+
+		for ( let i = 0; i < restCount; i ++ ) {
+
+			list[ k ++ ] = rest[ i ];
+			rest[ i ] = null;
+
+		}
+
+		list.sort( compare );
+
+		for ( let i = 0; i < n; i ++ ) list[ i ]._rank = i;
 
 	}
 
@@ -455,6 +541,38 @@ class RenderList {
 		this.bundles.length = 0;
 
 	}
+
+}
+
+/**
+ * `painterSortStable()` with the push order as the last key (IWSDK perf, group `glSort`): a total order.
+ *
+ * @private
+ * @param {Object} a - The first render item.
+ * @param {Object} b - The second render item.
+ * @return {number} A numeric value which defines the sort order.
+ */
+function painterSortOrdered( a, b ) {
+
+	const result = painterSortStable( a, b );
+
+	return result !== 0 ? result : a._order - b._order;
+
+}
+
+/**
+ * `reversePainterSortStable()` with the push order as the last key (IWSDK perf, group `glSort`): a total order.
+ *
+ * @private
+ * @param {Object} a - The first render item.
+ * @param {Object} b - The second render item.
+ * @return {number} A numeric value which defines the sort order.
+ */
+function reversePainterSortOrdered( a, b ) {
+
+	const result = reversePainterSortStable( a, b );
+
+	return result !== 0 ? result : a._order - b._order;
 
 }
 

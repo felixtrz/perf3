@@ -1833,6 +1833,8 @@ class WebGLBackend extends Backend {
 
 			dualAttributeData.switchBuffers();
 
+			this.vertexArrayUtils._switchEpoch ++; // IWSDK perf (glLookup)
+
 
 		}
 
@@ -2155,7 +2157,13 @@ class WebGLBackend extends Backend {
 
 			let cameraIndexBufferIndex = 0;
 
-			bindingsSearch: for ( const bindGroup of renderObject.getBindings() ) {
+			// IWSDK perf (glLookup): the slot of the camera index buffer, kept per bindings array
+
+			const bindingsArray = renderObject.getBindings();
+			const keptSlot = bindingsArray._glCameraIndexSlot;
+
+			if ( keptSlot !== undefined && keptSlot.binding === cameraIndex && this.renderer.iwsdkPerf.glLookup !== false ) cameraIndexBufferIndex = keptSlot.index;
+			else bindingsSearch: for ( const bindGroup of bindingsArray ) {
 
 				for ( const binding of bindGroup.bindings ) {
 
@@ -2166,6 +2174,8 @@ class WebGLBackend extends Backend {
 				}
 
 			}
+
+			if ( keptSlot === undefined || keptSlot.binding !== cameraIndex ) bindingsArray._glCameraIndexSlot = { binding: cameraIndex, index: cameraIndexBufferIndex };
 
 			const renderTarget = this._currentContext.renderTarget;
 

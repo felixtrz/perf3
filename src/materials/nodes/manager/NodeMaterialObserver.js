@@ -1682,20 +1682,57 @@ class NodeMaterialObserver {
 	 * @param {Object} data - The geometry data.
 	 * @return {boolean} Whether the geometry changed.
 	 */
-	_fastGeometryChanged( geometry, data ) {
+	_fastGeometryChanged( geometry, data, fast = false ) {
 
 		const geometryAttributes = geometry.attributes;
 		const names = data.names;
+
+		const attributes = data.attributes;
+		const buffers = data.buffers;
+		const versions = data.versions;
+
+		if ( fast === true ) {
+
+			// IWSDK perf (glLookup): one pass in insertion order (the snapshot's order); the same attributes in
+			// another order count as a change
+
+			const l = names.length;
+
+			let i = 0;
+
+			for ( const name in geometryAttributes ) {
+
+				if ( i === l || names[ i ] !== name ) return true;
+
+				const attribute = geometryAttributes[ name ];
+
+				if ( attribute !== attributes[ i ] ) return true;
+
+				const buffer = attribute.isInterleavedBufferAttribute ? attribute.data : attribute;
+
+				if ( buffer !== buffers[ i ] || buffer.version !== versions[ i ] ) return true;
+
+				i ++;
+
+			}
+
+			if ( i !== l ) return true;
+
+			const index = geometry.index;
+
+			if ( index !== data.index || ( index && index.version !== data.indexVersion ) ) return true;
+
+			const drawRange = geometry.drawRange;
+
+			return drawRange.start !== data.drawStart || drawRange.count !== data.drawCount;
+
+		}
 
 		let count = 0;
 
 		for ( const _ in geometryAttributes ) count ++; // eslint-disable-line no-unused-vars
 
 		if ( count !== names.length ) return true;
-
-		const attributes = data.attributes;
-		const buffers = data.buffers;
-		const versions = data.versions;
 
 		for ( let i = 0, l = names.length; i < l; i ++ ) {
 
@@ -1949,7 +1986,7 @@ class NodeMaterialObserver {
 
 			geometryData.renderId = renderId;
 
-			if ( this._fastGeometryChanged( geometry, geometryData ) === true ) {
+			if ( this._fastGeometryChanged( geometry, geometryData, renderObject.renderer.iwsdkPerf.glLookup !== false ) === true ) {
 
 				this._snapshotFastGeometryData( geometry, geometryData );
 

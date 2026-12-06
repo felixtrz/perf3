@@ -375,6 +375,16 @@ class RenderObject {
 		this._glVertexState = null;
 
 		/**
+		 * The geometry's attributes (and their interleaved buffers) in insertion order when `needsGeometryUpdate`
+		 * last found them unchanged (IWSDK perf, group `glLookup`).
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._glGeometrySnapshot = null;
+
+		/**
 		 * The refresh plan of this render object (IWSDK perf, see `Bindings.getRefreshPlan()`): `null` until
 		 * computed, `false` if the render object takes full refreshes only.
 		 *
@@ -739,6 +749,7 @@ class RenderObject {
 		// IWSDK perf: flat views of attributesId and of the object attribute nodes for needsGeometryUpdate
 
 		this._attributeNames = Object.keys( attributesId );
+		this._glGeometrySnapshot = null; // IWSDK perf (glLookup)
 		this._attributeIds = this._attributeNames.map( ( name ) => attributesId[ name ] );
 		this._objectAttributeNodes = [];
 
@@ -1110,15 +1121,71 @@ class RenderObject {
 			const ids = this._attributeIds;
 			const geometryAttributes = this.geometry.attributes;
 
-			for ( let i = 0, l = names.length; i < l; i ++ ) {
+			// IWSDK perf (glLookup): the same attribute objects (and interleaved buffers) as at the last check that
+			// passed
 
-				const attribute = geometryAttributes[ names[ i ] ];
+			const fast = this.renderer.iwsdkPerf.glLookup !== false;
+			const snapshot = fast === true ? this._glGeometrySnapshot : null;
 
-				if ( attribute === undefined ) return true;
+			let same = false;
 
-				const id = attribute.isInterleavedBufferAttribute ? attribute.data.uuid : attribute.id;
+			if ( snapshot !== null && snapshot.geometry === this.geometry ) {
 
-				if ( ids[ i ] !== id ) return true;
+				const list = snapshot.list;
+				const length = list.length;
+
+				let i = 0;
+
+				same = true;
+
+				for ( const name in geometryAttributes ) {
+
+					const attribute = geometryAttributes[ name ];
+
+					if ( i === length || list[ i ] !== attribute || list[ i + 1 ] !== ( attribute.isInterleavedBufferAttribute === true ? attribute.data : null ) ) {
+
+						same = false;
+						break;
+
+					}
+
+					i += 2;
+
+				}
+
+				if ( i !== length ) same = false;
+
+			}
+
+			if ( same === false ) {
+
+				for ( let i = 0, l = names.length; i < l; i ++ ) {
+
+					const attribute = geometryAttributes[ names[ i ] ];
+
+					if ( attribute === undefined ) return true;
+
+					const id = attribute.isInterleavedBufferAttribute ? attribute.data.uuid : attribute.id;
+
+					if ( ids[ i ] !== id ) return true;
+
+				}
+
+				if ( fast === true ) {
+
+					const list = [];
+
+					for ( const name in geometryAttributes ) {
+
+						const attribute = geometryAttributes[ name ];
+
+						list.push( attribute, attribute.isInterleavedBufferAttribute === true ? attribute.data : null );
+
+					}
+
+					this._glGeometrySnapshot = { geometry: this.geometry, list };
+
+				}
 
 			}
 

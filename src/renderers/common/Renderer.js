@@ -67,7 +67,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glDraw',
 	'glSharedBuffers',
 	'glUniforms',
-	'glPlan' ];
+	'glPlan',
+	'glLookup' ];
 
 function _iwsdkPerfFlags() {
 

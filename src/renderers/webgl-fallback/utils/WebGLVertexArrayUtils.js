@@ -41,6 +41,15 @@ class WebGLVertexArrayUtils {
 		 */
 		this._epoch = 0;
 
+		/**
+		 * Counts the buffer switches of transform feedback attributes (IWSDK perf, group `glLookup`): the only way
+		 * the GPU buffer of an attribute's backend data changes without a VAO deletion.
+		 *
+		 * @private
+		 * @type {number}
+		 */
+		this._switchEpoch = 0;
+
 	}
 
 	/**
@@ -65,6 +74,10 @@ class WebGLVertexArrayUtils {
 
 			if ( vs !== null && vs.epoch === this._epoch && vs.attributes === attributes && vs.index === index ) {
 
+				// IWSDK perf (glLookup): no buffer switch since the last check
+
+				if ( vs.switchEpoch === this._switchEpoch && backend.renderer.iwsdkPerf.glLookup !== false ) return vs.vaoGPU;
+
 				const buffersData = vs.buffersData;
 				const buffersGPU = vs.buffersGPU;
 
@@ -81,7 +94,13 @@ class WebGLVertexArrayUtils {
 
 				}
 
-				if ( valid === true ) return vs.vaoGPU;
+				if ( valid === true ) {
+
+					vs.switchEpoch = this._switchEpoch; // IWSDK perf (glLookup)
+
+					return vs.vaoGPU;
+
+				}
 
 			}
 
@@ -114,7 +133,7 @@ class WebGLVertexArrayUtils {
 
 			}
 
-			owner._glVertexState = { epoch: this._epoch, attributes, index, buffersData, buffersGPU, vaoGPU };
+			owner._glVertexState = { epoch: this._epoch, switchEpoch: this._switchEpoch, attributes, index, buffersData, buffersGPU, vaoGPU };
 
 		}
 

@@ -107,6 +107,16 @@ class UniformsGroup extends UniformBuffer {
 		 */
 		this._uint32View = null;
 
+		/**
+		 * The WebGL 2 uniform arena slot this group's buffer is a view of (IWSDK perf, group `glAlias`), else `null`.
+		 * Writes to the buffer must call the backend's `_beforeArenaWrite()` first.
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._glArenaSlot = null;
+
 	}
 
 	/**
@@ -341,6 +351,7 @@ class UniformsGroup extends UniformBuffer {
 		this._values = null;
 		this._int32View = null;
 		this._uint32View = null;
+		this._glArenaSlot = null; // IWSDK perf (glAlias)
 
 	}
 
@@ -392,6 +403,7 @@ class UniformsGroup extends UniformBuffer {
 		clone._fastRanges = false;
 		clone._int32View = null;
 		clone._uint32View = null;
+		clone._glArenaSlot = null; // IWSDK perf (glAlias)
 
 		return clone;
 

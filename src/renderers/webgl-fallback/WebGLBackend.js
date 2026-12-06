@@ -958,6 +958,19 @@ class WebGLBackend extends Backend {
 	}
 
 	/**
+	 * Called before a uniform group whose buffer is a view of its arena slot is written (IWSDK perf, group
+	 * `glAlias`): flushes the batch if a recorded draw reads the slot, since the write goes straight into the chunk.
+	 *
+	 * @private
+	 * @param {Object} slot - The slot.
+	 */
+	_beforeArenaWrite( slot ) {
+
+		if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
+
+	}
+
+	/**
 	 * Writes a uniform group into its arena slot (IWSDK perf, group `glArena`): the changed elements (from the
 	 * first to the last update range) or the whole group. Flushes first if a recorded draw reads the slot.
 	 *
@@ -972,6 +985,39 @@ class WebGLBackend extends Backend {
 		if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
 
 		const array = binding.buffer;
+
+		if ( array.buffer === slot.chunk.data ) {
+
+			// IWSDK perf (glAlias): the buffer is a view of the slot, the data is in place
+
+			const updateRanges = binding.updateRanges;
+
+			let first = 0;
+			let last = array.length;
+
+			if ( updateRanges.length > 0 ) {
+
+				first = Infinity;
+				last = 0;
+
+				for ( let i = 0, l = updateRanges.length; i < l; i ++ ) {
+
+					const range = updateRanges[ i ];
+
+					if ( range.start < first ) first = range.start;
+					if ( range.start + range.count > last ) last = range.start + range.count;
+
+				}
+
+			}
+
+			this._uniformArena.markDirty( slot.chunk, slot.offset + first * 4, slot.offset + last * 4 );
+
+			this._drawsDeferred = true;
+
+			return;
+
+		}
 
 		let words = bindingData.arenaWords;
 
@@ -1052,6 +1098,15 @@ class WebGLBackend extends Backend {
 		const array = binding.buffer;
 
 		this._uniformArena.write( slot, new Uint32Array( array.buffer, array.byteOffset, array.byteLength >> 2 ), 0, array.byteLength >> 2 );
+
+		// IWSDK perf (glAlias): from now on the group's buffer is a view of its slot
+
+		if ( this.renderer.iwsdkPerf.glAlias !== false && binding._buffer === array && array instanceof Float32Array ) {
+
+			binding._buffer = new Float32Array( slot.chunk.data, slot.offset, array.length );
+			binding._glArenaSlot = slot;
+
+		}
 
 		this._drawsDeferred = true;
 
@@ -3334,6 +3389,15 @@ class WebGLBackend extends Backend {
 
 			// IWSDK perf (glArena): the slot goes back to the arena (a reuse in this batch flushes first: the slot
 			// keeps the batch number of the draws that read it)
+
+			if ( uniformBuffer._glArenaSlot === uniformBufferData.arenaSlot ) {
+
+				// IWSDK perf (glAlias): the group gets its own buffer again
+
+				uniformBuffer._buffer = uniformBuffer._buffer.slice();
+				uniformBuffer._glArenaSlot = null;
+
+			}
 
 			this._uniformArena.release( uniformBufferData.arenaSlot );
 

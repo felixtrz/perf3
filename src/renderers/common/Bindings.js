@@ -341,6 +341,10 @@ class Bindings extends DataMap {
 			const uniforms = transform === true ? group.transformUniforms : group.uniforms;
 			const kinds = transform === true ? group.transformKinds : group.kinds;
 
+			// IWSDK perf (glAlias): the buffer is a view of a WebGL 2 arena slot
+
+			if ( binding._glArenaSlot !== null ) this.backend._beforeArenaWrite( binding._glArenaSlot );
+
 			let updated = false;
 
 			// IWSDK perf (glPlan): the group's value mirror and buffer, read once
@@ -1040,6 +1044,10 @@ class Bindings extends DataMap {
 			}
 
 			if ( binding.isUniformBuffer ) {
+
+				// IWSDK perf (glAlias): the buffer is a view of a WebGL 2 arena slot
+
+				if ( binding._glArenaSlot !== null && binding._glArenaSlot !== undefined ) backend._beforeArenaWrite( binding._glArenaSlot );
 
 				const updated = binding.update();
 

@@ -78,7 +78,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glPacket',
 	'glDirect',
 	'glPlanShare',
-	'glSort' ];
+	'glSort',
+	'glGroupSkip' ];
 
 function _iwsdkPerfFlags() {
 

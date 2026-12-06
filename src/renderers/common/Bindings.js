@@ -390,6 +390,7 @@ class Bindings extends DataMap {
 			const statePlan = renderObject.getNodeBuilderState()._updatePlan;
 			const skipOnce = statePlan !== null && statePlan !== undefined && statePlan.complete === true && statePlan.renderId === nodeFrame.renderId &&
 				statePlan.frameId === nodeFrame.frameId && statePlan.onceUpdates === nodeFrame.onceUpdates && this.backend.renderer.iwsdkPerf.nodes !== false;
+			const skipGroups = this.backend.renderer.iwsdkPerf.glGroupSkip !== false; // IWSDK perf (glGroupSkip)
 
 			for ( let i = 0, l = nodes.length; i < l; i ++ ) {
 
@@ -400,7 +401,11 @@ class Bindings extends DataMap {
 
 					if ( skipOnce === true && node.updateType === types[ i ] ) continue;
 
-				} else if ( kind === 2 && node.updateType === types[ i ] ) {
+				} else if ( kind >= 2 && node.updateType === types[ i ] ) {
+
+					// IWSDK perf (glGroupSkip): a per-object uniform group node's version bump
+
+					if ( kind === 3 && skipGroups === true ) continue;
 
 					// object node with the default update reference: updateNode() would call update()
 
@@ -809,7 +814,14 @@ class Bindings extends DataMap {
 
 			const defaultReference = this.nodes.hasDefaultUpdateReference( node ) && updateType === node.updateType;
 
-			once.push( defaultReference === false ? 0 : this.nodes.isFrameOrRenderUpdate( node ) ? 1 : this.nodes.isObjectUpdate( node ) ? 2 : 0 );
+			let kind = defaultReference === false ? 0 : this.nodes.isFrameOrRenderUpdate( node ) ? 1 : this.nodes.isObjectUpdate( node ) ? 2 : 0;
+
+			// 3: a uniform group node updated per object with UniformGroupNode's update (a version bump nothing reads
+			// for such groups, see NodeManager.updateGroup()): skipped (IWSDK perf, group `glGroupSkip`)
+
+			if ( kind === 2 && node.isUniformGroup === true && node._versionOnlyUpdate === true && this.backend.renderer.iwsdkPerf.glGroupSkip !== false ) kind = 3;
+
+			once.push( kind );
 			types.push( updateType );
 
 			if ( this.nodes.isObjectUpdate( node ) && this.nodes.hasDefaultUpdateReference( node ) ) {

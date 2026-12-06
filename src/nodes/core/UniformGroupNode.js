@@ -95,6 +95,19 @@ class UniformGroupNode extends Node {
 	}
 
 	/**
+	 * Whether this node's update is UniformGroupNode's own, a version bump (IWSDK perf, group `glGroupSkip`).
+	 *
+	 * @private
+	 * @type {boolean}
+	 * @readonly
+	 */
+	get _versionOnlyUpdate() {
+
+		return this.update === UniformGroupNode.prototype.update;
+
+	}
+
+	/**
 	 * Serializes the uniform group node to a JSON object.
 	 *
 	 * @param {Object} data - The object to store the serialized data.

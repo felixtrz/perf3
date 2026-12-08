@@ -150,6 +150,7 @@ const browser = await puppeteer.launch( {
 } );
 
 const runs = [];
+const start = performance.now();
 let failed = 0;
 
 try {
@@ -186,12 +187,19 @@ try {
 
 				await page.close();
 
+				let pageFailed = 0;
+
 				for ( const result of state.results ) {
 
-					if ( result.status === 'fail' ) failed ++;
+					if ( result.status === 'fail' ) pageFailed ++;
 					runs.push( { suite, backend, mode, ...result } );
 
 				}
+
+				failed += pageFailed;
+
+				// progress: the results are printed at the end
+				console.error( `${ suite } ${ backend } ${ mode }: ${ state.results.length } cases, ${ pageFailed } failed (${ ( ( performance.now() - start ) / 1000 ).toFixed( 0 ) } s)` );
 
 			}
 

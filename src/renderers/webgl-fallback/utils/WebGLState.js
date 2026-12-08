@@ -1197,10 +1197,15 @@ class WebGLState {
 	 * This method caches the state so `gl.drawBuffers()` is only
 	 * called when necessary.
 	 *
+	 * The default framebuffer (`null`, e.g. an `XRWebGLLayer` whose `framebuffer` is `null`) always
+	 * draws to `BACK` and is never changed, so nothing is tracked or set for it.
+	 *
 	 * @param {RenderContext} renderContext - The render context.
-	 * @param {WebGLFramebuffer} framebuffer - The WebGL framebuffer.
+	 * @param {?WebGLFramebuffer} framebuffer - The WebGL framebuffer, `null` for the default framebuffer.
 	 */
 	drawBuffers( renderContext, framebuffer ) {
+
+		if ( framebuffer === null ) return;
 
 		const { gl } = this;
 

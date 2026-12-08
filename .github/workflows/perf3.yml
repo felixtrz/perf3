@@ -38,7 +38,7 @@ jobs:
       - name: Unit tests
         run: npm run test-unit
 
-      - name: perf3 tests (perf3 and gl suites, WebGPU and WebGL 2, every perf mode)
+      - name: perf3 tests (perf3, gl and fix suites, WebGPU and WebGL 2, every perf mode)
         run: npm run test-perf3 -- --json perf3-results.json
 
       - name: Upload perf3 results

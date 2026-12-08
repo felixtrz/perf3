@@ -79,6 +79,36 @@ IWSDK's re-apply after `setSession()` removed, the runtime's fixed foveation goe
 foveation hunk, on the WebGPU and on the WebGL 2 backend, and stays off without it (63 instead of 72 fps on the WebGPU
 backend).
 
+### 3. Fixes in 0.187.2
+
+Two bugs IWSDK worked around in its renderer guards (`renderer-guards.ts`), which it can drop on 0.187.2:
+
+- **Null XR framebuffer, WebGL 2 backend** (`webgl-fallback/utils/WebGLState.js`). `XRWebGLLayer.framebuffer` is
+  `null` when the layer renders into the default framebuffer (IWER in its normal mode). `drawBuffers()` used it as a
+  `WeakMap` key, so every XR frame threw `TypeError: Invalid value used as weak map key`. It now returns for `null`:
+  the default framebuffer always draws to `BACK`.
+- **Overlapping `compileAsync()` calls** (`common/Renderer.js`). Calls shared one precompilation state, so overlapping
+  calls, or a call from inside a compile (e.g. `onBeforeRender()`), finished each other's state (`TypeError: Cannot
+  destructure property 'useFrameBufferTarget' of 'this._precompilationState' as it is null`). Now:
+  - calls are serialised (`compile()` too). A call with nothing pending, or made right after awaiting the previous
+    one, starts synchronously; each call settles with its own result, and a rejection does not block the queue.
+  - each call compiles with the renderer state of the moment it is made: render target, cube face and mipmap level,
+    MRT, output target, `contextNode`. A call queued across an XR session start, end or swap uses the current output
+    target. A call made from inside a compile takes the state the app had set, not the compile's.
+  - `contextNode` is part of the precompilation state, and yields restore the live state rather than the state at
+    call time, which overwrote what the app set in between.
+  - a throw in the synchronous part leaves no renderer state behind, and `compileAsync()` returns with no
+    precompilation state applied (a `render()` in the same task used to run inside the first work item's state).
+  - `dispose()` rejects the waiting calls, and every later call, with an `AbortError`; the call in flight is left alone.
+- **PMREM shader precompiles** (`common/extras/PMREMGenerator.js`). `_compileMaterial()` compiles a mesh of its own:
+  queued behind another compile, `compileCubemapShader(); compileEquirectangularShader();` compiled the equirect
+  material twice and never the cubemap one.
+
+Limits of the queue (also in the `compileAsync()` JSDoc): a queued call compiles the scene, its objects, materials and
+camera as they are when it starts; a call that never settles (device loss) holds back every later call; awaiting
+`compileAsync()` from anything a compile awaits (a custom `drawingPipeline.prepareAsync()`) deadlocks; don't
+`render()` from `onProgress`.
+
 ### Verified
 
 On a Quest 3S with Quest Browser 158.1 (raw three micro scene, December 2026): per-eye headset screenshots are correct
@@ -286,7 +316,7 @@ renderers, the difference was in the bins' render stage; a flat fragment shader 
 
 - `npm run test-unit`: three's unit tests. With the patches they give the same results as on the three release
   (r187: two `EnvironmentNode` tests caught a refresh-plan bug before 0.187.0).
-- `npm run build && npm run test-perf3`: two suites in headless Chrome (SwiftShader WebGPU and WebGL 2), once per
+- `npm run build && npm run test-perf3`: three suites in headless Chrome (SwiftShader WebGPU and WebGL 2), once per
   backend and perf mode; every case that returns a pixel hash must render the same in every mode.
   - `perf3` (`test/iwsdk/cases.js`; modes fast, verify, original and the WebGL 2 group variants): every material
     class, geometry, object, scene and lights change refreshes its render object in every mode and the verify mode
@@ -298,8 +328,11 @@ renderers, the difference was in the bins' render stage; a flat fragment shader 
     through a stand-in `WEBGL_multisampled_render_to_texture`, the multiview fragment shaders of `mvLights`/`mvHemi`
     (no view-indexed matrices with parallel views), the arena (exact pixels every frame, several chunks, slot reuse
     inside a batch), packets, shared plans, sorts, shadow lean walks and the own XR depth texture.
+  - `fix` (`test/iwsdk/fix-cases.js`; modes on, original): the null XR framebuffer on WebGL 2 (default framebuffer
+    bound, no GL error, correct pixels) and the `compileAsync()` queue (overlapping and re-entrant calls with their own
+    state, synchronous starts, rejections, throws in the synchronous part, XR session changes, `dispose()`, PMREM).
 
-  `--chrome <binary>` or `$CHROME` picks the browser; `--suites gl`, `--backends webgl`, `--modes fast`,
+  `--chrome <binary>` or `$CHROME` picks the browser; `--suites gl,fix`, `--backends webgl`, `--modes fast`,
   `--case <name>` narrow the run. The XR cases need an IWER build with `XRGPUBinding` emulation (`--iwer <dir>`).
 - Multiview and transient attachments cannot run headless (SwiftShader has no view instancing or `OVR_multiview2`):
   check them on a Quest (`{ transient: false }` / `{ passDescriptor: false }` to A/B). The same holds for

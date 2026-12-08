@@ -410,8 +410,9 @@ class PMREMGenerator {
 
 	async _compileMaterial( material ) {
 
-		this._boxMesh.material = material;
-		await this._renderer.compile( this._boxMesh, this._cubeCamera.children[ 0 ] );
+		// a mesh of its own: the compile may be queued and reads the mesh only when it starts
+
+		await this._renderer.compile( new Mesh( this._boxMesh.geometry, material ), this._cubeCamera.children[ 0 ] );
 
 	}
 

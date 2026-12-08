@@ -42,6 +42,16 @@ const _drawingBufferSize = /*@__PURE__*/ new Vector2();
 const _screen = /*@__PURE__*/ new Vector4();
 const _vector4 = /*@__PURE__*/ new Vector4();
 
+// the rejection of compileAsync() calls cancelled by dispose()
+function _compileAbortError() {
+
+	const error = new Error( 'Renderer: compileAsync() was cancelled since the renderer was disposed.' );
+	error.name = 'AbortError';
+
+	return error;
+
+}
+
 const _shadowSide = { [ FrontSide ]: BackSide, [ BackSide ]: FrontSide, [ DoubleSide ]: DoubleSide };
 
 // perf3-gl `shadowsFirst`: chain keys of the render object lookups in Renderer._renderShadowsFirst().
@@ -853,6 +863,44 @@ class Renderer {
 		this._precompilationState = null;
 
 		/**
+		 * The tail of the `compileAsync()` queue: a promise that settles when the last queued call
+		 * has settled, `null` when no call is pending. Calls are serialised since they share the
+		 * precompilation state.
+		 *
+		 * @private
+		 * @type {?Promise}
+		 * @default null
+		 */
+		this._compileQueue = null;
+
+		/**
+		 * The reject functions of the `compileAsync()` calls waiting in the queue. `dispose()` rejects them.
+		 *
+		 * @private
+		 * @type {Set<function(Error)>}
+		 */
+		this._compileWaiting = new Set();
+
+		/**
+		 * The renderer state that a queued `compileAsync()` call replaced with the state it was made with,
+		 * restored at the end of its synchronous part. `null` otherwise.
+		 *
+		 * @private
+		 * @type {?Object}
+		 * @default null
+		 */
+		this._compileRestoreState = null;
+
+		/**
+		 * Whether `dispose()` was called: later `compileAsync()` calls reject.
+		 *
+		 * @private
+		 * @type {boolean}
+		 * @default false
+		 */
+		this._compileDisposed = false;
+
+		/**
 		 * When an override material is in use, this property points to the current
 		 * source material during the rendering of a render object.
 		 *
@@ -1096,6 +1144,17 @@ class Renderer {
 	 * parameter for applying the target scene. Note that the (target) scene's lighting
 	 * and environment must be configured before calling this method.
 	 *
+	 * Calls are serialised: a call made while another one is pending waits for it (this includes calls
+	 * made from inside a compile, e.g. from `onBeforeRender()`). Each call compiles with the renderer state
+	 * of the moment it is made (render target, active cube face and mipmap level, MRT, output render target,
+	 * `contextNode` and the XR session), but with the scene, its objects and materials and the camera as they
+	 * are when it starts. A call made right after awaiting the previous one starts synchronously. `dispose()`
+	 * rejects the calls still waiting, and every later call, with an `AbortError`.
+	 *
+	 * Awaiting `compileAsync()` from anything a compile awaits (e.g. a custom `drawingPipeline.prepareAsync()`)
+	 * deadlocks. `onProgress` is invoked while later work items are being compiled; a `render()` from it is
+	 * not supported.
+	 *
 	 * @async
 	 * @param {Object3D} scene - The scene or 3D object to precompile.
 	 * @param {Camera} camera - The camera that is used to render the scene.
@@ -1103,7 +1162,222 @@ class Renderer {
 	 * @param {onProgressCallback} [onProgress] - Executed while the compilation is in progress.
 	 * @return {Promise} A Promise that resolves when the compile has been finished.
 	 */
-	async compileAsync( scene, camera, targetScene = null, onProgress = null ) {
+	compileAsync( scene, camera, targetScene = null, onProgress = null ) {
+
+		if ( this._compileDisposed === true ) return Promise.reject( _compileAbortError() );
+
+		// Calls are serialised since they share the precompilation state. The slot in the queue is reserved
+		// before the call runs, so a call made during its synchronous part queues behind it.
+
+		const callState = this._getCallState();
+
+		const previous = this._compileQueue;
+
+		let release;
+		const slot = new Promise( ( resolve ) => release = resolve );
+
+		this._compileQueue = slot;
+
+		let run;
+		let cancelled = false;
+
+		if ( previous === null ) {
+
+			run = this._runCompileAsync( scene, camera, targetScene, onProgress, callState );
+
+		} else {
+
+			run = new Promise( ( resolve, reject ) => {
+
+				const cancel = ( error ) => {
+
+					cancelled = true;
+					reject( error );
+
+				};
+
+				this._compileWaiting.add( cancel );
+
+				previous.then( () => {
+
+					if ( this._compileWaiting.delete( cancel ) === false ) return; // cancelled by dispose()
+
+					this._runCompileAsync( scene, camera, targetScene, onProgress, callState ).then( resolve, reject );
+
+				} );
+
+			} );
+
+		}
+
+		// the first reaction on `run`: the queue is free again before the caller's own continuation runs, so a call
+		// made right after awaiting the previous one starts synchronously. A cancelled call keeps its slot until the
+		// call before it settled, so the queue stays held by a call still in flight.
+
+		const free = () => {
+
+			if ( this._compileQueue === slot ) this._compileQueue = null;
+
+			release();
+
+		};
+
+		const settle = () => {
+
+			if ( cancelled === true ) previous.then( free );
+			else free();
+
+		};
+
+		run.then( settle, settle );
+
+		return run;
+
+	}
+
+	/**
+	 * Runs one `compileAsync()` call. A throw in the synchronous part is cleaned up by `_compileAsync()` itself;
+	 * a later one leaves the state of the work item it happened in, which is finished here. No other call runs at
+	 * the same time, so the state found then is the call's own.
+	 *
+	 * @private
+	 * @param {Object3D} scene - The scene or 3D object to precompile.
+	 * @param {Camera} camera - The camera that is used to render the scene.
+	 * @param {?Scene} targetScene - The scene the 3D object is going to be added to.
+	 * @param {?onProgressCallback} onProgress - Executed while the compilation is in progress.
+	 * @param {Object} callState - The renderer state the call was made with, see `_getCallState()`.
+	 * @return {Promise} A Promise that resolves when the compile has been finished.
+	 */
+	_runCompileAsync( scene, camera, targetScene, onProgress, callState ) {
+
+		return this._compileAsync( scene, camera, targetScene, onProgress, callState ).catch( ( error ) => {
+
+			if ( this._precompilationState !== null ) this._finishPreCompile();
+			if ( this._compileRestoreState !== null ) this._restoreCompileState();
+
+			throw error;
+
+		} );
+
+	}
+
+	/**
+	 * Returns the renderer state `compileAsync()` compiles with.
+	 *
+	 * @private
+	 * @return {Object} The state.
+	 */
+	_getCompileState() {
+
+		return {
+			renderTarget: this._renderTarget,
+			activeCubeFace: this._activeCubeFace,
+			activeMipmapLevel: this._activeMipmapLevel,
+			mrt: this._mrt,
+			outputRenderTarget: this._outputRenderTarget,
+			contextNode: this.contextNode,
+			xrPresenting: this.xr.isPresenting === true,
+			xrSession: this.xr.getSession()
+		};
+
+	}
+
+	/**
+	 * Returns the state a `compileAsync()` call made now compiles with: the current state, or, for a call made
+	 * while a compile has its state applied (e.g. from `onBeforeRender()`), the state the app had set.
+	 *
+	 * @private
+	 * @return {Object} The state.
+	 */
+	_getCallState() {
+
+		const state = this._getCompileState();
+
+		const precompilationState = this._precompilationState;
+
+		if ( this._compileRestoreState !== null ) {
+
+			Object.assign( state, this._compileRestoreState, { xrPresenting: state.xrPresenting, xrSession: state.xrSession } );
+
+		} else if ( precompilationState !== null ) {
+
+			state.renderTarget = precompilationState.previousRenderTarget;
+			state.activeCubeFace = precompilationState.previousActiveCubeFace;
+			state.activeMipmapLevel = precompilationState.previousActiveMipmapLevel;
+			state.mrt = precompilationState.previousMRT;
+			state.contextNode = precompilationState.previousContextNode;
+
+		}
+
+		return state;
+
+	}
+
+	/**
+	 * Applies the state a `compileAsync()` call was made with, when it differs from the current one (a queued
+	 * call). The current state is kept in `_compileRestoreState`. When an XR session started, ended or was
+	 * replaced since the call, the output target of that time is stale: the current output target is used, and
+	 * a render target equal to the stale output target is dropped.
+	 *
+	 * @private
+	 * @param {Object} state - The state the call was made with.
+	 */
+	_applyCompileState( state ) {
+
+		const current = this._getCompileState();
+
+		let { renderTarget, outputRenderTarget } = state;
+
+		if ( state.xrPresenting !== current.xrPresenting || state.xrSession !== current.xrSession ) {
+
+			if ( renderTarget === outputRenderTarget ) renderTarget = null;
+			outputRenderTarget = current.outputRenderTarget;
+
+		}
+
+		if ( renderTarget === current.renderTarget && state.activeCubeFace === current.activeCubeFace && state.activeMipmapLevel === current.activeMipmapLevel &&
+			state.mrt === current.mrt && outputRenderTarget === current.outputRenderTarget && state.contextNode === current.contextNode ) return;
+
+		this._compileRestoreState = current;
+
+		this.setOutputRenderTarget( outputRenderTarget );
+		this.setRenderTarget( renderTarget, state.activeCubeFace, state.activeMipmapLevel );
+		this.setMRT( state.mrt );
+		this.contextNode = state.contextNode;
+
+	}
+
+	/**
+	 * Restores the state `_applyCompileState()` replaced.
+	 *
+	 * @private
+	 */
+	_restoreCompileState() {
+
+		const state = this._compileRestoreState;
+
+		this._compileRestoreState = null;
+
+		this.setOutputRenderTarget( state.outputRenderTarget );
+		this.setRenderTarget( state.renderTarget, state.activeCubeFace, state.activeMipmapLevel );
+		this.setMRT( state.mrt );
+		this.contextNode = state.contextNode;
+
+	}
+
+	/**
+	 * The body of `compileAsync()`. Only one call runs at a time.
+	 *
+	 * @private
+	 * @async
+	 * @param {Object3D} scene - The scene or 3D object to precompile.
+	 * @param {Camera} camera - The camera that is used to render the scene.
+	 * @param {?Scene} targetScene - The scene the 3D object is going to be added to.
+	 * @param {?onProgressCallback} onProgress - Executed while the compilation is in progress.
+	 * @param {Object} callState - The renderer state the call was made with, see `_getCallState()`.
+	 * @return {Promise} A Promise that resolves when the compile has been finished.
+	 */
+	async _compileAsync( scene, camera, targetScene, onProgress, callState ) {
 
 		if ( this._isDeviceLost === true ) return;
 
@@ -1141,138 +1415,156 @@ class Renderer {
 		// This ensures cache keys match between compileAsync and render
 		const sceneRef = ( scene.isScene === true ) ? scene : ( targetScene.isScene === true ) ? targetScene : _scene;
 
-		// Match render()'s logic: use frameBufferTarget when needsFrameBufferTarget is true
-		const useFrameBufferTarget = this.needsFrameBufferTarget && this._renderTarget === null;
-		const outputRenderTarget = this._renderTarget || this._outputRenderTarget;
-		const useXRCamera = this.xr.isPresenting === true && this.isOutputTarget;
-		const renderTarget = useFrameBufferTarget ? this._getFrameBufferTarget() : outputRenderTarget;
-
-		const activeCubeFace = this._activeCubeFace;
-		const activeMipmapLevel = this._activeMipmapLevel;
-
-		// a state snapshot is taken once at the beginning and reapplied every time precompilation continues.
-		// `item` is the work item that is currently processed, see `_beginPreCompile()`
-
-		// the work items always set their render target, without the frame buffer target the current one is restored
-
-		const precompilationState = { useFrameBufferTarget, renderTarget, outputRenderTarget: useFrameBufferTarget ? outputRenderTarget : this._renderTarget, activeCubeFace, activeMipmapLevel, item: null, materialSide: null, mrt: this._mrt, outputMRT: this._mrt };
-
-		this._beginPreCompile( precompilationState );
-
-		const renderContext = this._renderContexts.get( renderTarget, this._mrt, this._callDepth, camera );
-
-		precompilationState.renderContext = renderContext;
-
 		const compilationPromises = [];
 
-		this._currentRenderContext = renderContext;
-		this._currentRenderObjectFunction = this.renderObject;
+		// the synchronous part: whatever happens in it (e.g. a throw from onBeforeRender()), the render tree,
+		// the precompilation state and the state a queued call applied are restored before compileAsync() returns
 
-		this._handleObjectFunction = this._createObjectPipeline;
+		try {
 
-		this._compilationPromises = compilationPromises;
+			// the state the call was made with (it differs from the current one when the call was queued)
 
-		nodeFrame.renderId ++;
+			this._applyCompileState( callState );
 
-		//
+			// Match render()'s logic: use frameBufferTarget when needsFrameBufferTarget is true
+			const useFrameBufferTarget = this.needsFrameBufferTarget && this._renderTarget === null;
+			const outputRenderTarget = this._renderTarget || this._outputRenderTarget;
+			const useXRCamera = this.xr.isPresenting === true && this.isOutputTarget;
+			const renderTarget = useFrameBufferTarget ? this._getFrameBufferTarget() : outputRenderTarget;
 
-		nodeFrame.update();
+			const activeMipmapLevel = this._activeMipmapLevel;
 
-		//
+			// a state snapshot is taken once at the beginning and reapplied every time precompilation continues.
+			// `item` is the work item that is currently processed, see `_beginPreCompile()`
 
-		renderContext.depth = this.depth;
-		renderContext.stencil = this.stencil;
+			// the work items always set their render target, without the frame buffer target the current one is restored
 
-		if ( ! renderContext.clippingContext ) renderContext.clippingContext = new ClippingContext();
-		renderContext.clippingContext.updateGlobal( sceneRef, camera );
+			const precompilationState = { useFrameBufferTarget, renderTarget, item: null, materialSide: null, mrt: this._mrt, contextNode: this.contextNode };
 
-		//
+			this._beginPreCompile( precompilationState );
 
-		if ( scene.matrixWorldAutoUpdate === true ) scene.updateMatrixWorld();
+			const renderContext = this._renderContexts.get( renderTarget, this._mrt, this._callDepth, camera );
 
-		camera = this._updateCamera( camera, useXRCamera );
+			precompilationState.renderContext = renderContext;
 
-		//
+			this._currentRenderContext = renderContext;
+			this._currentRenderObjectFunction = this.renderObject;
 
-		sceneRef.onBeforeRender( this, scene, camera, renderTarget );
+			this._handleObjectFunction = this._createObjectPipeline;
 
-		//
+			this._compilationPromises = compilationPromises;
 
-		this.drawingPipeline.begin( camera, renderContext );
+			nodeFrame.renderId ++;
 
-		// Use sceneRef for render list to ensure lightsNode matches between compileAsync and render
-		const renderList = this._renderLists.get( sceneRef, camera, this.lighting );
-		this.drawingPipeline.beginRenderList( renderList );
+			//
 
-		this.drawingPipeline.project( scene, camera, 0, renderList, renderContext.clippingContext );
+			nodeFrame.update();
 
-		// include lights from target scene
-		if ( targetScene !== scene ) {
+			//
 
-			targetScene.traverseVisible( function ( object ) {
+			renderContext.depth = this.depth;
+			renderContext.stencil = this.stencil;
 
-				if ( object.isLight && object.layers.test( camera.layers ) ) {
+			if ( ! renderContext.clippingContext ) renderContext.clippingContext = new ClippingContext();
+			renderContext.clippingContext.updateGlobal( sceneRef, camera );
 
-					renderList.pushLight( object );
+			//
 
-				}
+			if ( scene.matrixWorldAutoUpdate === true ) scene.updateMatrixWorld();
 
-			} );
+			camera = this._updateCamera( camera, useXRCamera );
+
+			//
+
+			sceneRef.onBeforeRender( this, scene, camera, renderTarget );
+
+			//
+
+			this.drawingPipeline.begin( camera, renderContext );
+
+			// Use sceneRef for render list to ensure lightsNode matches between compileAsync and render
+			const renderList = this._renderLists.get( sceneRef, camera, this.lighting );
+			this.drawingPipeline.beginRenderList( renderList );
+
+			this.drawingPipeline.project( scene, camera, 0, renderList, renderContext.clippingContext );
+
+			// include lights from target scene
+			if ( targetScene !== scene ) {
+
+				targetScene.traverseVisible( function ( object ) {
+
+					if ( object.isLight && object.layers.test( camera.layers ) ) {
+
+						renderList.pushLight( object );
+
+					}
+
+				} );
+
+			}
+
+			this.drawingPipeline.finishRenderList( renderList );
+
+			//
+
+			if ( renderTarget !== null ) {
+
+				this._textures.updateRenderTarget( renderTarget, activeMipmapLevel );
+
+				const renderTargetData = this._textures.get( renderTarget );
+
+				renderContext.textures = renderTargetData.textures;
+				renderContext.depthTexture = renderTargetData.depthTexture;
+
+			} else {
+
+				renderContext.textures = null;
+				renderContext.depthTexture = null;
+
+			}
+
+			//
+
+			if ( targetScene !== scene ) {
+
+				this._background.update( targetScene, renderList, renderContext );
+
+			} else {
+
+				this._background.update( sceneRef, renderList, renderContext );
+
+			}
+
+			// process render lists - _createObjectPipeline queues work in _compilationPromises
+
+			const opaqueObjects = renderList.opaque;
+			const transparentObjects = renderList.transparent;
+			const transparentDoublePassObjects = renderList.transparentDoublePass;
+			const lightsNode = renderList.lightsNode;
+
+			if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
+			if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
+
+		} finally {
+
+			// restore render tree
+
+			nodeFrame.renderId = previousRenderId;
+
+			this._currentRenderContext = previousRenderContext;
+			this._currentRenderObjectFunction = previousRenderObjectFunction;
+			this._handleObjectFunction = previousHandleObjectFunction;
+			this._compilationPromises = previousCompilationPromises;
+
+			if ( this._precompilationState !== null ) this._finishPreCompile();
+			if ( this._compileRestoreState !== null ) this._restoreCompileState();
 
 		}
 
-		this.drawingPipeline.finishRenderList( renderList );
+		// the caller's synchronous code after compileAsync() runs before the first work item applies its state
+		// (a work item keeps its state applied while its node build awaits)
 
-		//
-
-		if ( renderTarget !== null ) {
-
-			this._textures.updateRenderTarget( renderTarget, activeMipmapLevel );
-
-			const renderTargetData = this._textures.get( renderTarget );
-
-			renderContext.textures = renderTargetData.textures;
-			renderContext.depthTexture = renderTargetData.depthTexture;
-
-		} else {
-
-			renderContext.textures = null;
-			renderContext.depthTexture = null;
-
-		}
-
-		//
-
-		if ( targetScene !== scene ) {
-
-			this._background.update( targetScene, renderList, renderContext );
-
-		} else {
-
-			this._background.update( sceneRef, renderList, renderContext );
-
-		}
-
-		// process render lists - _createObjectPipeline queues work in _compilationPromises
-
-		const opaqueObjects = renderList.opaque;
-		const transparentObjects = renderList.transparent;
-		const transparentDoublePassObjects = renderList.transparentDoublePass;
-		const lightsNode = renderList.lightsNode;
-
-		if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
-		if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
-
-		// restore render tree
-
-		nodeFrame.renderId = previousRenderId;
-
-		this._currentRenderContext = previousRenderContext;
-		this._currentRenderObjectFunction = previousRenderObjectFunction;
-		this._handleObjectFunction = previousHandleObjectFunction;
-		this._compilationPromises = previousCompilationPromises;
-
-		this._finishPreCompile();
+		await null;
 
 		// Process compilation work items sequentially and yield to the main thread after a
 		// time budget to keep animation smooth. Pipelines are compiled in parallel while
@@ -1386,6 +1678,14 @@ class Renderer {
 
 		const { useFrameBufferTarget, renderTarget, mrt, renderContext, item } = precompilationState;
 
+		// the state found now is what _finishPreCompile() restores: it may have changed while precompilation
+		// yielded, or since a queued call was made
+
+		precompilationState.previousRenderTarget = this._renderTarget;
+		precompilationState.previousActiveCubeFace = this._activeCubeFace;
+		precompilationState.previousActiveMipmapLevel = this._activeMipmapLevel;
+		precompilationState.previousMRT = this._mrt;
+
 		if ( useFrameBufferTarget === true ) this.setRenderTarget( renderTarget );
 		this.setMRT( mrt );
 
@@ -1407,6 +1707,12 @@ class Renderer {
 
 		if ( renderContext !== undefined ) this._currentRenderContext = renderContext;
 
+		// node builds read the context node, also in the awaited part of `compileAsync()`
+
+		precompilationState.previousContextNode = this.contextNode;
+
+		this.contextNode = precompilationState.contextNode;
+
 		this._precompilationState = precompilationState;
 
 	}
@@ -1418,14 +1724,16 @@ class Renderer {
 	 */
 	_finishPreCompile() {
 
-		const { useFrameBufferTarget, outputRenderTarget, activeCubeFace, activeMipmapLevel, outputMRT, previousRenderContext, item, materialSide } = this._precompilationState;
+		const { useFrameBufferTarget, previousRenderTarget, previousActiveCubeFace, previousActiveMipmapLevel, previousMRT, previousRenderContext, previousContextNode, item, materialSide } = this._precompilationState;
 
-		if ( useFrameBufferTarget === true ) this.setRenderTarget( outputRenderTarget, activeCubeFace, activeMipmapLevel );
-		this.setMRT( outputMRT );
+		if ( useFrameBufferTarget === true ) this.setRenderTarget( previousRenderTarget, previousActiveCubeFace, previousActiveMipmapLevel );
+		this.setMRT( previousMRT );
 
 		if ( item !== null ) item.material.side = materialSide;
 
 		this._currentRenderContext = previousRenderContext;
+
+		this.contextNode = previousContextNode;
 
 		this._callDepth --;
 
@@ -3418,6 +3726,21 @@ class Renderer {
 	 */
 	async dispose() {
 
+		// compileAsync() calls still waiting in the queue, and every later call, reject with an AbortError (the
+		// call in flight is not awaited; the queue stays held by it)
+
+		this._compileDisposed = true;
+
+		if ( this._compileWaiting.size > 0 ) {
+
+			const error = _compileAbortError();
+
+			for ( const cancel of this._compileWaiting ) cancel( error );
+
+			this._compileWaiting.clear();
+
+		}
+
 		// edge case: If dispose() is called during an init, wait for the finish
 
 		if ( this._initPromise !== null ) {
@@ -4594,6 +4917,7 @@ class Renderer {
 					useFrameBufferTarget: true,
 					renderTarget: this.getRenderTarget(),
 					mrt: this.getMRT(),
+					contextNode: this.contextNode,
 					renderContext: this._currentRenderContext
 				}
 			} );

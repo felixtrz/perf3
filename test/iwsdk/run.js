@@ -3,14 +3,15 @@
  * perf mode, and checks that every case that returns a pixel hash renders the same in every mode.
  *
  * usage: node test/iwsdk/run.js [--three <three package dir>] [--chrome <chrome binary>] [--iwer <iwer build dir>]
- *        [--suites perf3,gl] [--backends webgpu,webgl] [--modes <modes>] [--case <name>] [--json <out.json>]
+ *        [--suites perf3,gl,fix] [--backends webgpu,webgl] [--modes <modes>] [--case <name>] [--json <out.json>]
  *
  * --three defaults to this repository (run `npm run build` first). --chrome defaults to $CHROME, then to
  * puppeteer's Chrome. The XR cases need an IWER build with XRGPUBinding emulation (--iwer, or $IWER: the `build`
  * directory of immersive-web-emulation-runtime/packages/iwer); without one they are skipped.
  *
  * Suites: perf3 = cases.js (multiview, fixes, the perf groups' change detection and refreshes), gl = gl-cases.js
- * (the WebGL 2 backend changes from IWSDK's perf3-gl).
+ * (the WebGL 2 backend changes from IWSDK's perf3-gl), fix = fix-cases.js (the null XR framebuffer on WebGL 2 and the
+ * compileAsync() queue).
  *
  * Modes (--modes applies to every suite; by default each suite runs its list in SUITES):
  * fast / on = every perf group on (the default flags), verify = fast and original change detection side by side,
@@ -38,7 +39,8 @@ const GL_VARIANTS = [ 'eager', 'noDraw', 'noShared', 'noCpu2', 'noShadowLean', '
 
 const SUITES = {
 	perf3: [ 'fast', 'verify', 'original', ...GL_VARIANTS ],
-	gl: [ 'on', 'off', 'original', 'verify', 'subdata', 'orphan', ...GL_VARIANTS ]
+	gl: [ 'on', 'off', 'original', 'verify', 'subdata', 'orphan', ...GL_VARIANTS ],
+	fix: [ 'on', 'original' ]
 };
 
 // perf3-gl groups by area (see PERF3.md)
@@ -67,7 +69,7 @@ const PERF = {
 const threeDir = path.resolve( opt( 'three', path.join( here, '../..' ) ) );
 const chrome = opt( 'chrome', process.env.CHROME || undefined );
 const iwerDir = opt( 'iwer', process.env.IWER || null );
-const suites = opt( 'suites', 'perf3,gl' ).split( ',' );
+const suites = opt( 'suites', 'perf3,gl,fix' ).split( ',' );
 const backends = opt( 'backends', 'webgpu,webgl' ).split( ',' );
 const modesOption = opt( 'modes', null );
 const onlyCase = opt( 'case', null );

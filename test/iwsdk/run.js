@@ -4,6 +4,9 @@
  *
  * usage: node test/iwsdk/run.js [--three <three package dir>] [--chrome <chrome binary>] [--iwer <iwer build dir>]
  *        [--suites perf3,gl,fix] [--backends webgpu,webgl] [--modes <modes>] [--case <name>] [--json <out.json>]
+ *        [--verbose]
+ *
+ * Prints the failures and the summary; --verbose prints every result (also with --case), --json writes them all.
  *
  * --three defaults to this repository (run `npm run build` first). --chrome defaults to $CHROME, then to
  * puppeteer's Chrome. The XR cases need an IWER build with XRGPUBinding emulation (--iwer, or $IWER: the `build`
@@ -16,7 +19,7 @@
  * Modes (--modes applies to every suite; by default each suite runs its list in SUITES):
  * fast / on = every perf group on (the default flags), verify = fast and original change detection side by side,
  * original = every perf group off (three's code paths), off = the perf3-gl groups off, and single-group variants:
- * eager / orphan / subdata (glArena variants), noDraw, noShared, noCpu2, noShadowLean, kick0, noArena2.
+ * eager / orphan / subdata (glArena variants), noDraw, noShared, noCpu2, noShadowLean, noShadowFast, kick0, noArena2.
  */
 
 import fs from 'node:fs';
@@ -35,7 +38,7 @@ function opt( name, fallback ) {
 
 }
 
-const GL_VARIANTS = [ 'eager', 'noDraw', 'noShared', 'noCpu2', 'noShadowLean', 'kick0', 'noArena2' ];
+const GL_VARIANTS = [ 'eager', 'noDraw', 'noShared', 'noCpu2', 'noShadowLean', 'noShadowFast', 'kick0', 'noArena2' ];
 
 const SUITES = {
 	perf3: [ 'fast', 'verify', 'original', ...GL_VARIANTS ],
@@ -46,7 +49,7 @@ const SUITES = {
 // perf3-gl groups by area (see PERF3.md)
 const CPU2 = { glUniforms: false, glPlan: false, glLookup: false, glAlloc: false };
 const ARENA2 = { glAlias: false, glState: false, glPacket: false, glDirect: false, glPlanShare: false, glSort: false, glGroupSkip: false, glFlat: false };
-const GL_OFF = { shadowsFirst: false, mvLights: false, mvHemi: false, xrClearOnAccess: false, xrOwnDepth: false, glArena: false, glDraw: false, glSharedBuffers: false, ...CPU2, glShadowLean: false, glKick: false, ...ARENA2 };
+const GL_OFF = { shadowsFirst: false, mvLights: false, mvHemi: false, xrClearOnAccess: false, xrOwnDepth: false, glArena: false, glDraw: false, glSharedBuffers: false, ...CPU2, glShadowLean: false, glShadowFast: false, glKick: false, ...ARENA2 };
 
 // globalThis.__iwsdkPerf per mode (page.html parses it); null: not set
 const PERF = {
@@ -62,6 +65,7 @@ const PERF = {
 	noShared: { glSharedBuffers: false },
 	noCpu2: CPU2,
 	noShadowLean: { glShadowLean: false, glKick: false },
+	noShadowFast: { glShadowFast: false },
 	kick0: { glKick: '0/8' },
 	noArena2: ARENA2
 };
@@ -74,6 +78,7 @@ const backends = opt( 'backends', 'webgpu,webgl' ).split( ',' );
 const modesOption = opt( 'modes', null );
 const onlyCase = opt( 'case', null );
 const jsonOut = opt( 'json', null );
+const verbose = argv.includes( '--verbose' ) || onlyCase !== null;
 
 for ( const suite of suites ) {
 
@@ -245,6 +250,8 @@ for ( const suite of suites ) {
 console.log( `three: ${ threeDir }\nchrome: ${ chrome || '(puppeteer)' }\n` );
 
 for ( const r of runs ) {
+
+	if ( r.status !== 'fail' && verbose === false ) continue;
 
 	let detail = '';
 	if ( r.status === 'fail' ) detail = `\n      ${ String( r.detail ).split( '\n' ).slice( 0, 4 ).join( '\n      ' ) }`;

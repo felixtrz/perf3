@@ -109,6 +109,40 @@ camera as they are when it starts; a call that never settles (device loss) holds
 `compileAsync()` from anything a compile awaits (a custom `drawingPipeline.prepareAsync()`) deadlocks; don't
 `render()` from `onProgress`.
 
+### 4. Changes in 0.187.3
+
+- **`glShadowFast`, shadow casters drawn from fast records** (`common/Renderer.js`, `webgl-fallback/WebGLBackend.js`;
+  switch `renderer.iwsdkPerf.glShadowFast`, on by default, WebGL 2 backend, on top of `glShadowLean`). On Quest the
+  shadow pass cost about 1.8x IWSDK 1.2's `WebGLShadowMap`: every caster still went through the full per-object path
+  (`renderObject()`, the render object lookup, the observer, the refresh plan, the full backend draw), about 7.5 µs per
+  caster against 5.4 µs. Now a caster drawn through the full path keeps a record per shadow map: its render object's
+  program and VAO, a private uniform-arena slot per non-shared uniform group, its own binding packet, and the inputs
+  the lookup, observer and plan depend on. Later shadow renders run the plan's node updates, check the plan's
+  textures again after them, write the changed uniforms (the model matrix first) into the private slot and draw;
+  attribute or index data rewritten in place is uploaded in place. The render object's own groups are never
+  written, so the full path carries on consistently when a record stops applying. One full-path caster per shared
+  camera bind group (usually one per shadow render) refreshes the shadow camera.
+  - Lifetime: records are renderer-owned (nothing on user objects). Records, and shadow maps, not drawn for
+    `renderer._shadowFastKeep` frames (120) are dropped with their arena slots, checked in every top-level render.
+  - Falls back to the full path for skinned and morphed meshes, batched, multi-material and non-mesh objects,
+    double-sided transparent or transmissive casters, clipping, own render/shadow callbacks, shadow programs without
+    a refresh plan, VSM and `shadowMap.transmitted`.
+  - Statistics: `renderer._shadowFastStats` (`reasonsOn = true` for the reasons of full-path draws and rebuilds).
+  - Quest 3S (Quest Browser 159.1, paired A/B against 0.187.2): shadow pass 1.27 → 0.96 ms/frame in
+    proto-showcase-vr (`renderer.render` −0.42 ms) and 1.05 → 0.84 ms in a 100-caster 2048² shadow scene (−0.26 ms);
+    95.6% / 99.0% of casters fast; frame rate unchanged (at the cap before and after), other scenes within noise.
+  - Review fixes over IWSDK's candidate: records are kept per shadow map, not per render context (shadow maps of one
+    format share a render context, so with two directional or two spot lights every record was rebuilt in every
+    render and no caster was drawn fast), and the sweep also runs when no shadow render with casters follows (removed
+    lights, shadows or the group turned off left the records and their arena slots allocated).
+- **In-place texture swaps show in the same frame** (`common/Bindings.js`,
+  `materials/nodes/manager/NodeMaterialObserver.js`; no switch, both backends). A texture swapped without `needsUpdate`
+  that reaches the shader through a node the refresh plan runs but does not track (a shadow cut-out's map, a
+  `reference()` to another material's texture) showed one frame late in every perf3 mode: `refreshByPlan()` now checks
+  the plan's textures again after its nodes ran and refreshes fully on a change. The shadow pass's shared override
+  material now keys on each caster's alphaMap and displacementMap version and uv transform; verify mode no longer
+  reports the version -1 same-texture sync as a miss.
+
 ### Verified
 
 On a Quest 3S with Quest Browser 158.1 (raw three micro scene, December 2026): per-eye headset screenshots are correct
@@ -211,7 +245,7 @@ in Quest Browser and IWER native. Most groups act on the WebGL 2 backend only; `
 
 Switches join perf3's (`renderer.iwsdkPerf.<group>`, `globalThis.__iwsdkPerf`; `false` turns these off too):
 `shadowsFirst`, `mvLights`, `mvHemi`, `xrClearOnAccess`, `xrOwnDepth`, `glArena` (also `'eager'`, `'orphan'`,
-`'subdata'` for A/B), `glDraw`, `glSharedBuffers`, `glUniforms`, `glPlan`, `glLookup`, `glAlloc`, `glShadowLean`,
+`'subdata'` for A/B), `glDraw`, `glSharedBuffers`, `glUniforms`, `glPlan`, `glLookup`, `glAlloc`, `glShadowLean`, `glShadowFast` (0.187.3),
 `glKick` (also `<ms>` or `'<ms>/<draws>'` between kicks, default 0.25 ms / 8 draws), `glAlias`, `glState`, `glPacket`,
 `glDirect`, `glPlanShare`, `glSort`, `glGroupSkip`, `glFlat`. IWSDK core turns `glKick` off by default in IWER native
 (`globalThis.__iwn`) unless the app sets it.
@@ -327,7 +361,10 @@ renderers, the difference was in the bins' render stage; a flat fragment shader 
     variants): GL call order of shadow passes (before the pass, not splitting it), shadow map updates, `msrttDepth`
     through a stand-in `WEBGL_multisampled_render_to_texture`, the multiview fragment shaders of `mvLights`/`mvHemi`
     (no view-indexed matrices with parallel views), the arena (exact pixels every frame, several chunks, slot reuse
-    inside a batch), packets, shared plans, sorts, shadow lean walks and the own XR depth texture.
+    inside a batch), packets, shared plans, sorts, shadow lean walks and the own XR depth texture. Since 0.187.3 also
+    `glShadowFast` (`shadow fast:` cases, mode `noShadowFast`: every caster variant and fallback, light, material,
+    geometry and map changes, in-place data uploads, record lifetime), in-place map swaps (`map swap:`) and
+    adversarial edits from the review (`adv:`).
   - `fix` (`test/iwsdk/fix-cases.js`; modes on, original): the null XR framebuffer on WebGL 2 (default framebuffer
     bound, no GL error, correct pixels) and the `compileAsync()` queue (overlapping and re-entrant calls with their own
     state, synchronous starts, rejections, throws in the synchronous part, XR session changes, `dispose()`, PMREM).

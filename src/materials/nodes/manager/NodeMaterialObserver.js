@@ -1888,7 +1888,12 @@ class NodeMaterialObserver {
 
 		} else if ( v[ 0 ] === material.alphaTest && v[ 1 ] === material.alphaMap && v[ 2 ] === material.side && v[ 3 ] === material.transparent &&
 			v[ 4 ] === material.positionNode && v[ 5 ] === material.colorNode && v[ 6 ] === material.depthNode && v[ 7 ] === material.displacementMap &&
-			v[ 8 ] === material.displacementScale && v[ 9 ] === material.displacementBias ) {
+			v[ 8 ] === material.displacementScale && v[ 9 ] === material.displacementBias &&
+			( ! material.alphaMap || ( v[ 10 ] === material.alphaMap.version && this.equalsTextureTransform( v[ 11 ], material.alphaMap ) ) ) &&
+			( ! material.displacementMap || ( v[ 12 ] === material.displacementMap.version && this.equalsTextureTransform( v[ 13 ], material.displacementMap ) ) ) ) {
+
+			// perf3-gl fix (mapswap): also the version and uv transform of the source's alphaMap / displacementMap (the
+			// override material is shared by all casters, so its own texture checks see only one caster's textures)
 
 			return false;
 
@@ -1904,6 +1909,10 @@ class NodeMaterialObserver {
 		v[ 7 ] = material.displacementMap;
 		v[ 8 ] = material.displacementScale;
 		v[ 9 ] = material.displacementBias;
+		v[ 10 ] = material.alphaMap ? material.alphaMap.version : - 1;
+		v[ 11 ] = material.alphaMap ? this.getTextureTransformData( material.alphaMap ) : null;
+		v[ 12 ] = material.displacementMap ? material.displacementMap.version : - 1;
+		v[ 13 ] = material.displacementMap ? this.getTextureTransformData( material.displacementMap ) : null;
 
 		return true;
 

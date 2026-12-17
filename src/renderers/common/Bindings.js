@@ -601,6 +601,18 @@ class Bindings extends DataMap {
 
 		}
 
+		// perf3-gl fix (mapswap): a node the plan runs but does not track can put another texture into a texture node
+		// of the plan (the shadow material's reference to its caster's map, a reference to another material's map):
+		// planTexturesChanged() ran before it, so check again and refresh fully, as the full path would have, instead
+		// of drawing the old texture once more
+
+		if ( plan.textures.length > 0 && this.planTexturesChanged( plan ) === true ) {
+
+			this.nodes.updateForRender( renderObject );
+			this.updateForRender( renderObject );
+
+		}
+
 	}
 
 	/**
@@ -698,7 +710,10 @@ class Bindings extends DataMap {
 
 				}
 
-			} else if ( binding.texture !== before || binding.version !== snapshot[ i + 2 ] ) {
+			} else if ( binding.texture !== before || ( binding.version !== snapshot[ i + 2 ] && snapshot[ i + 2 ] !== - 1 ) ) {
+
+				// perf3-gl fix (mapswap): version -1 with the same texture is not a miss: the update that assigned the
+				// texture uploaded it, the next update only syncs the binding's version (NodeSampledTexture.update())
 
 				missed = true;
 

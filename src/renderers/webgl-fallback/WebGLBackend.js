@@ -794,6 +794,18 @@ class WebGLBackend extends Backend {
 		this._packetEpoch = 1;
 
 		/**
+		 * perf3-gl `glShadowFast`: the render object of the last draw (read after a full-path shadow caster) and the
+		 * shadow material state of the last fast draw (material, side, frontFaceCW, transparent; `null`: unknown).
+		 *
+		 * @private
+		 */
+		this._shadowFastLast = null;
+		this._shadowFastState = null;
+		this._shadowFastStateSide = 0;
+		this._shadowFastStateCW = false;
+		this._shadowFastStateTransparent = false;
+
+		/**
 		 * Shared GPU buffers of uniform array nodes (IWSDK perf, group `glSharedBuffers`): node -> entry
 		 * `{ bufferGPU, byteLength, words, refs }` (`words`: the buffer's contents as uploaded).
 		 *
@@ -2165,6 +2177,8 @@ class WebGLBackend extends Backend {
 	 */
 	draw( renderObject, info ) {
 
+		this._shadowFastLast = renderObject; // perf3-gl `glShadowFast`
+
 		// IWSDK perf (glKick): every 8 draws, see whether the command stream is due for a kick
 		if ( ( ++ this._kickDraws & this._kickMask ) === 0 && this.renderer.iwsdkPerf.glKick !== false ) this._kick();
 
@@ -2202,6 +2216,498 @@ class WebGLBackend extends Backend {
 		}
 
 		this._drawNow( renderObject, info );
+
+	}
+
+	/**
+	 * Prepares the private part of a shadow fast record (perf3-gl `glShadowFast`): an arena slot per non-shared
+	 * uniform group of the render object, holding a copy of the group (the uniforms of the refresh plan are written
+	 * into it per draw), and the binding packet with the slots in place of the groups.
+	 *
+	 * @param {Object} rec - The fast record.
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {Object} plan - The render object's refresh plan.
+	 * @return {boolean} Whether the record can be drawn fast.
+	 */
+	shadowFastPrepare( rec, renderObject, plan ) {
+
+		const arena = this._uniformArena;
+		const groups = [];
+
+		rec.groups = groups;
+		rec.packet = null;
+		rec.packetEpoch = - 1;
+
+		const pipelineData = this.get( renderObject.pipeline );
+
+		if ( pipelineData.programGPU === undefined || pipelineData.programGPU === null ) return false;
+
+		rec.programGPU = pipelineData.programGPU;
+
+		for ( const bindGroup of renderObject.getBindings() ) {
+
+			if ( bindGroup.bindings.length === 0 || bindGroup.bindings[ 0 ].groupNode.shared === true ) continue;
+
+			for ( const binding of bindGroup.bindings ) {
+
+				if ( binding.isSampledTexture === true || binding.isSampler === true ) continue;
+
+				if ( binding.isUniformsGroup !== true ) return false;
+
+				const array = binding.buffer;
+				const slot = arena.allocate( array.byteLength );
+
+				if ( slot === null ) return false;
+
+				const words = array.byteLength >> 2;
+				const group = {
+					binding,
+					slot,
+					f32: new Float32Array( slot.chunk.data, slot.offset, words ),
+					i32: new Int32Array( slot.chunk.data, slot.offset, words ),
+					u32: new Uint32Array( slot.chunk.data, slot.offset, words ),
+					mirror: new Float64Array( words ).fill( NaN ),
+					uniforms: [],
+					kinds: null,
+					views: null
+				};
+
+				groups.push( group );
+
+				// a reused slot may be read by a recorded draw of this batch
+
+				if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
+
+				arena.write( slot, new Uint32Array( array.buffer, array.byteOffset, words ), 0, words );
+
+				this._drawsDeferred = true;
+
+				// the uniforms the refresh plan writes (untracked ones; tracked ones keep the copied values)
+
+				const planGroup = plan.groups.find( ( g ) => g.binding === binding );
+
+				if ( planGroup !== undefined ) {
+
+					const kinds = planGroup.transformKinds;
+					const views = new Uint8Array( kinds.length );
+
+					for ( let i = 0; i < kinds.length; i ++ ) {
+
+						if ( kinds[ i ] > 6 ) return false;
+
+						const type = planGroup.transformUniforms[ i ].getType();
+
+						views[ i ] = ( type === 'int' || type === 'ivec2' || type === 'ivec3' || type === 'ivec4' ) ? 1 : ( type === 'uint' || type === 'uvec2' || type === 'uvec3' || type === 'uvec4' ) ? 2 : 0;
+
+					}
+
+					group.uniforms = planGroup.transformUniforms;
+					group.kinds = kinds;
+					group.views = views;
+
+				}
+
+			}
+
+		}
+
+		const index = renderObject.getIndex();
+
+		rec.indexData = index !== null ? this.get( index ) : null;
+
+		if ( index !== null && rec.indexData.type === undefined ) return false;
+
+		return true;
+
+	}
+
+	/**
+	 * Returns the arena slots of a shadow fast record (perf3-gl `glShadowFast`).
+	 *
+	 * @param {Object} rec - The fast record.
+	 */
+	shadowFastRelease( rec ) {
+
+		const groups = rec.groups;
+
+		if ( groups === null ) return;
+
+		rec.groups = null;
+		rec.packet = null;
+
+		if ( this._uniformArena === null ) return;
+
+		for ( let i = 0; i < groups.length; i ++ ) this._uniformArena.release( groups[ i ].slot );
+
+	}
+
+	/**
+	 * Makes the binding packet of a shadow fast record (perf3-gl `glShadowFast`): `_makeBindingPacket()` with the
+	 * record's slots in place of the render object's non-shared uniform groups.
+	 *
+	 * @private
+	 * @param {Object} rec - The fast record.
+	 * @return {Array} The packet.
+	 */
+	_shadowFastPacket( rec ) {
+
+		const bindings = rec.renderObject.getBindings();
+
+		let list = bindings._glBindingList;
+
+		if ( list === undefined ) {
+
+			const uniformBuffers = [];
+			const textures = [];
+
+			for ( const bindGroup of bindings ) {
+
+				for ( const binding of bindGroup.bindings ) {
+
+					if ( binding.isUniformsGroup || binding.isUniformBuffer ) uniformBuffers.push( binding );
+					else if ( binding.isSampledTexture ) textures.push( binding );
+
+				}
+
+			}
+
+			list = bindings._glBindingList = { uniformBuffers, textures };
+
+		}
+
+		const packet = [ this._packetEpoch, list.uniformBuffers.length ];
+		const groups = rec.groups;
+
+		for ( const binding of list.uniformBuffers ) {
+
+			let group = null;
+
+			for ( let i = 0; i < groups.length; i ++ ) if ( groups[ i ].binding === binding ) group = groups[ i ];
+
+			if ( group !== null ) {
+
+				packet.push( group.slot.chunk.buffer, group.slot.offset, group.slot.byteLength, group.slot );
+				continue;
+
+			}
+
+			let bindingData = binding._backendData;
+
+			if ( bindingData === null || bindingData === undefined ) bindingData = binding._backendData = this.get( binding );
+
+			const slot = bindingData.arenaSlot;
+
+			if ( slot !== undefined ) packet.push( slot.chunk.buffer, slot.offset, slot.byteLength, slot );
+			else packet.push( bindingData.bufferGPU, 0, 0, null );
+
+		}
+
+		packet.push( list.textures.length );
+
+		for ( const binding of list.textures ) {
+
+			let bindingData = binding._backendData;
+
+			if ( bindingData === null || bindingData === undefined ) bindingData = binding._backendData = this.get( binding );
+
+			packet.push( bindingData.glTextureType, bindingData.textureGPU );
+
+		}
+
+		rec.packet = packet;
+		rec.packetEpoch = this._packetEpoch;
+
+		return packet;
+
+	}
+
+	/**
+	 * Draws a shadow caster from its fast record (perf3-gl `glShadowFast`): writes the refresh plan's uniforms
+	 * (after the renderer ran the plan's node updates) into the record's arena slots where they changed, then binds
+	 * the record's packet, the shadow material state, program and VAO and issues the draw (recorded while a batch is
+	 * open, like `draw()`).
+	 *
+	 * @param {Object} rec - The fast record.
+	 * @param {boolean} frontFaceCW - Whether the caster's world matrix mirrors (front faces clockwise).
+	 */
+	shadowFastDraw( rec, frontFaceCW ) {
+
+		if ( ( ++ this._kickDraws & this._kickMask ) === 0 && this.renderer.iwsdkPerf.glKick !== false ) this._kick();
+
+		// the plan's uniforms into the private slots (UniformsGroup's update methods against a mirror)
+
+		const groups = rec.groups;
+
+		for ( let g = 0, gl = groups.length; g < gl; g ++ ) {
+
+			const group = groups[ g ];
+			const uniforms = group.uniforms;
+			const l = uniforms.length;
+
+			if ( l === 0 ) continue;
+
+			const kinds = group.kinds;
+			const views = group.views;
+			const m = group.mirror;
+			const f = group.f32;
+
+			let lo = Infinity;
+			let hi = 0;
+
+			for ( let i = 0; i < l; i ++ ) {
+
+				const uniform = uniforms[ i ];
+				const o = uniform.offset;
+				const kind = kinds[ i ];
+
+				if ( kind === 6 ) {
+
+					const e = uniform.getValue().elements;
+
+					let k = 0;
+
+					while ( k < 16 && m[ o + k ] === e[ k ] ) k ++;
+
+					if ( k < 16 ) {
+
+						if ( lo === Infinity ) this._shadowFastBeforeWrite( group.slot );
+
+						for ( ; k < 16; k ++ ) f[ o + k ] = m[ o + k ] = e[ k ];
+
+						if ( o < lo ) lo = o;
+						if ( o + 16 > hi ) hi = o + 16;
+
+					}
+
+				} else if ( kind === 5 ) {
+
+					const e = uniform.getValue().elements;
+
+					if ( m[ o ] !== e[ 0 ] || m[ o + 1 ] !== e[ 1 ] || m[ o + 2 ] !== e[ 2 ] ||
+						m[ o + 4 ] !== e[ 3 ] || m[ o + 5 ] !== e[ 4 ] || m[ o + 6 ] !== e[ 5 ] ||
+						m[ o + 8 ] !== e[ 6 ] || m[ o + 9 ] !== e[ 7 ] || m[ o + 10 ] !== e[ 8 ] ) {
+
+						if ( lo === Infinity ) this._shadowFastBeforeWrite( group.slot );
+
+						f[ o ] = m[ o ] = e[ 0 ];
+						f[ o + 1 ] = m[ o + 1 ] = e[ 1 ];
+						f[ o + 2 ] = m[ o + 2 ] = e[ 2 ];
+						f[ o + 4 ] = m[ o + 4 ] = e[ 3 ];
+						f[ o + 5 ] = m[ o + 5 ] = e[ 4 ];
+						f[ o + 6 ] = m[ o + 6 ] = e[ 5 ];
+						f[ o + 8 ] = m[ o + 8 ] = e[ 6 ];
+						f[ o + 9 ] = m[ o + 9 ] = e[ 7 ];
+						f[ o + 10 ] = m[ o + 10 ] = e[ 8 ];
+
+						if ( o < lo ) lo = o;
+						if ( o + 11 > hi ) hi = o + 11;
+
+					}
+
+				} else {
+
+					// numbers, vectors, colors (in the int / uint / float view of the uniform's type)
+
+					const value = uniform.getValue();
+					const b = views[ i ] === 0 ? f : views[ i ] === 1 ? group.i32 : group.u32;
+
+					let n, x, y = 0, z = 0, w = 0;
+
+					if ( kind === 0 ) {
+
+						n = 1;
+						x = typeof value === 'boolean' ? ( value === true ? 1 : 0 ) : value;
+
+					} else if ( kind === 4 ) {
+
+						n = 3; x = value.r; y = value.g; z = value.b;
+
+					} else {
+
+						n = kind + 1; x = value.x; y = value.y;
+
+						if ( n > 2 ) z = value.z;
+						if ( n > 3 ) w = value.w;
+
+					}
+
+					if ( m[ o ] !== x || ( n > 1 && m[ o + 1 ] !== y ) || ( n > 2 && m[ o + 2 ] !== z ) || ( n > 3 && m[ o + 3 ] !== w ) ) {
+
+						if ( lo === Infinity ) this._shadowFastBeforeWrite( group.slot );
+
+						b[ o ] = m[ o ] = x;
+
+						if ( n > 1 ) b[ o + 1 ] = m[ o + 1 ] = y;
+						if ( n > 2 ) b[ o + 2 ] = m[ o + 2 ] = z;
+						if ( n > 3 ) b[ o + 3 ] = m[ o + 3 ] = w;
+
+						if ( o < lo ) lo = o;
+						if ( o + n > hi ) hi = o + n;
+
+					}
+
+				}
+
+			}
+
+			if ( lo < hi ) {
+
+				const slot = group.slot;
+
+				this._uniformArena.markDirty( slot.chunk, slot.offset + lo * 4, slot.offset + hi * 4 );
+
+				this._drawsDeferred = true;
+
+			}
+
+		}
+
+		if ( this._drawsDeferred === true ) {
+
+			// uniform data of this batch is not on the GPU yet: record the draw (see draw())
+
+			const gl = this.gl;
+			const recorder = this._drawRecorder;
+
+			this.gl = recorder;
+			this.state.gl = recorder;
+			this.bufferRenderer.gl = recorder;
+
+			try {
+
+				this._shadowFastDrawNow( rec, frontFaceCW );
+
+			} finally {
+
+				this.gl = gl;
+				this.state.gl = gl;
+				this.bufferRenderer.gl = gl;
+
+			}
+
+			return;
+
+		}
+
+		this._shadowFastDrawNow( rec, frontFaceCW );
+
+	}
+
+	/**
+	 * Flushes the batch before a shadow fast record's slot is written if a recorded draw reads it (perf3-gl
+	 * `glShadowFast`, see `_beforeArenaWrite()`).
+	 *
+	 * @private
+	 * @param {Object} slot - The slot.
+	 */
+	_shadowFastBeforeWrite( slot ) {
+
+		if ( this._drawsDeferred === true && slot.batch === this._drawBatch ) this._flushDraws();
+
+	}
+
+	/**
+	 * The GL calls of a shadow fast draw (perf3-gl `glShadowFast`): `_drawNow()` for a mesh drawn with the shadow
+	 * material (no array camera, MRT, occlusion query or clipping planes).
+	 *
+	 * @private
+	 * @param {Object} rec - The fast record.
+	 * @param {boolean} frontFaceCW - Whether the front faces are clockwise.
+	 */
+	_shadowFastDrawNow( rec, frontFaceCW ) {
+
+		const renderObject = rec.renderObject;
+		const drawParams = renderObject.getDrawParameters();
+
+		if ( drawParams === null ) return;
+
+		const { gl, state } = this;
+
+		// bindings (_bindUniforms() with the record's packet)
+
+		let packet = rec.packet;
+
+		if ( packet === null || rec.packetEpoch !== this._packetEpoch ) packet = this._shadowFastPacket( rec );
+
+		const UNIFORM_BUFFER = gl.UNIFORM_BUFFER;
+		const deferred = this._drawsDeferred;
+		const batch = this._drawBatch;
+		const uniformBufferCount = packet[ 1 ];
+
+		let p = 2;
+
+		for ( let i = 0; i < uniformBufferCount; i ++, p += 4 ) {
+
+			const slot = packet[ p + 3 ];
+
+			if ( slot !== null ) {
+
+				if ( deferred === true ) slot.batch = batch;
+
+				state.bindBufferRange( UNIFORM_BUFFER, i, packet[ p ], packet[ p + 1 ], packet[ p + 2 ] );
+
+			} else {
+
+				state.bindBufferBase( UNIFORM_BUFFER, i, packet[ p ] );
+
+			}
+
+		}
+
+		const textureCount = packet[ p ];
+
+		p ++;
+
+		for ( let i = 0; i < textureCount; i ++, p += 2 ) {
+
+			state.bindTexture( packet[ p ], packet[ p + 1 ], gl.TEXTURE0 + i );
+
+		}
+
+		// the shadow material's state: only its side and the winding change between the casters of a render
+
+		const material = renderObject.material;
+
+		if ( this._shadowFastState !== material || this._shadowFastStateSide !== material.side || this._shadowFastStateCW !== frontFaceCW || this._shadowFastStateTransparent !== material.transparent ) {
+
+			state.setMaterial( material, frontFaceCW, 0 );
+
+			this._shadowFastState = material;
+			this._shadowFastStateSide = material.side;
+			this._shadowFastStateCW = frontFaceCW;
+			this._shadowFastStateTransparent = material.transparent;
+
+		}
+
+		state.useProgram( rec.programGPU );
+
+		const index = renderObject.getIndex();
+
+		state.setVertexState( this.vertexArrayUtils.getVAO( renderObject, renderObject.getAttributes(), index ) );
+
+		const renderer = this.bufferRenderer;
+		const object = renderObject.object;
+
+		renderer.mode = gl.TRIANGLES;
+		renderer.object = object;
+
+		const { vertexCount, instanceCount } = drawParams;
+		let { firstVertex } = drawParams;
+
+		if ( index !== null ) {
+
+			firstVertex *= index.array.BYTES_PER_ELEMENT;
+
+			renderer.index = index.count;
+			renderer.type = rec.indexData.type;
+
+		} else {
+
+			renderer.index = 0;
+
+		}
+
+		this._draw( object, renderer, firstVertex, vertexCount, instanceCount, rec.programGPU );
 
 	}
 

@@ -90,7 +90,8 @@ const _iwsdkPerfGroups = [ 'observer', 'renderObject', 'passDescriptor', 'transi
 	'glPlanShare',
 	'glSort',
 	'glGroupSkip',
-	'glFlat' ];
+	'glFlat',
+	'glShadowFast' ];
 
 function _iwsdkPerfFlags() {
 
@@ -444,6 +445,31 @@ class Renderer {
 		this._shadowLeanLists = [];
 		this._shadowLeanOcclusion = 0;
 		this._shadowLeanLastOcclusion = null;
+
+		/**
+		 * perf3-gl `glShadowFast`: the number of the current lean shadow render (fast records need a full-path draw
+		 * of their node builder state in the same render), Object3D's callbacks, and statistics (casters drawn fast /
+		 * through the full path).
+		 *
+		 * @private
+		 */
+		this._shadowFastSerial = 0;
+		this._shadowFastProto = null;
+
+		/**
+		 * perf3-gl `glShadowFast`: the records per caster (renderer-owned, nothing is stored on user objects), the pass
+		 * state per shadow map (render target), the live passes, and how many frames a record (or a pass) is kept without being
+		 * drawn before it is dropped and its arena slots are released (`_shadowFastKeep`; checked every
+		 * min( keep, 30 ) frames).
+		 *
+		 * @private
+		 */
+		this._shadowFastObjects = new WeakMap();
+		this._shadowFastPassMap = new WeakMap();
+		this._shadowFastPassList = [];
+		this._shadowFastKeep = 120;
+		this._shadowFastSweptAt = 0;
+		this._shadowFastStats = { fast: 0, full: 0, built: 0, rejected: 0, textureChanges: 0, dataUploads: 0, dropped: 0, reasons: {}, reasonsOn: false, fullReasons: {}, buildReasons: {} };
 
 		// internals
 
@@ -2424,6 +2450,23 @@ class Renderer {
 
 		this.lighting.beginRender( scene );
 
+		// perf3-gl `glShadowFast`: records and passes not drawn for `_shadowFastKeep` frames are dropped (arena slots
+		// released), checked in every top-level render: also when no shadow render with casters follows (casters or
+		// lights removed, shadows or the group turned off)
+
+		if ( this._callDepth === - 1 && this._shadowFastPassList.length > 0 ) {
+
+			const frame = nodeFrame.frameId;
+
+			if ( frame - this._shadowFastSweptAt >= Math.max( 1, Math.min( 30, this._shadowFastKeep ) ) ) {
+
+				this._shadowFastSweptAt = frame;
+				this._shadowFastSweep( frame );
+
+			}
+
+		}
+
 		//
 
 		this._callDepth ++;
@@ -2953,6 +2996,11 @@ class Renderer {
 
 		const renderObjectFunction = this._currentRenderObjectFunction;
 
+		// perf3-gl `glShadowFast`: fast records for the casters of this render (see _shadowFastItem())
+
+		const shadowFast = this._shadowFastEnabled( renderObjectFunction );
+		const pass = shadowFast === true ? this._shadowFastPass( camera, scene, lightsNode ) : null;
+
 		for ( let i = 0, il = count * 5; i < il; i += 5 ) {
 
 			const object = items[ i ];
@@ -2969,6 +3017,10 @@ class Renderer {
 				renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, null );
 				material.side = DoubleSide;
 
+			} else if ( shadowFast === true ) {
+
+				this._shadowFastItem( object, geometry, material, group, clippingContext, camera, scene, lightsNode, renderObjectFunction, pass, i / 5 );
+
 			} else {
 
 				renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, null );
@@ -2977,7 +3029,875 @@ class Renderer {
 
 		}
 
+		// perf3-gl `glShadowFast`: the caster list of this render only (no references to casters that left)
+
+		if ( pass !== null && pass.list.length > count ) pass.list.length = count;
+
 		items.fill( null, 0, count * 5 );
+
+	}
+
+	/**
+	 * Whether the casters of the current lean shadow render may use fast records (perf3-gl `glShadowFast`).
+	 *
+	 * @private
+	 * @param {Function} renderObjectFunction - The shadow render object function.
+	 * @return {boolean} Whether fast records apply.
+	 */
+	_shadowFastEnabled( renderObjectFunction ) {
+
+		const perf = this.iwsdkPerf;
+
+		return perf.glShadowFast === true && this.backend.isWebGLBackend === true && this.backend._uniformArena !== null &&
+			perf.glArena !== false && perf.glDraw !== false && perf.glPacket !== false && perf.renderObject !== false &&
+			perf.observer !== false && perf.transform !== false && perf.nodeMaterials !== false &&
+			renderObjectFunction !== null && this._handleObjectFunction === this._renderObjectDirect && this._currentRenderBundle === null &&
+			this._currentRenderContext !== null && this._currentRenderContext.occlusionQueryCount === 0;
+
+	}
+
+	/**
+	 * The per-render state of fast records for the current shadow map (perf3-gl `glShadowFast`): this render's
+	 * number, and an epoch that moves when an input common to all casters of the render changed (shadow camera,
+	 * scene, lights node, render target, context node, clipping context, shadow material): records of another epoch
+	 * are rebuilt.
+	 *
+	 * @private
+	 * @param {Camera} camera - The shadow camera.
+	 * @param {Scene} scene - The scene.
+	 * @param {LightsNode} lightsNode - The lights node.
+	 * @return {Object} The pass state.
+	 */
+	_shadowFastPass( camera, scene, lightsNode ) {
+
+		const renderContext = this._currentRenderContext;
+		const clippingContext = renderContext.clippingContext || null;
+		const overrideMaterial = scene.overrideMaterial;
+		const contextNode = this.contextNode;
+
+		const frame = this._nodes.nodeFrame.frameId;
+
+		// one pass per shadow map: shadow maps of one format share a render context (RenderContexts.get() does not key
+		// on the render target), and one pass per render context would rebuild every record of every light per render
+
+		const key = this._renderTarget !== null ? this._renderTarget : renderContext;
+
+		let pass = this._shadowFastPassMap.get( key );
+
+		if ( pass === undefined ) {
+
+			pass = {
+				key, renderContext: null, serial: 0, epoch: 0, frame: 0, list: [], records: [],
+				camera: null, scene: null, lightsNode: null, renderTarget: null, contextNode: null, contextNodeVersion: - 1,
+				clippingContext: null, clippingVersion: - 1, clippingKey: null, overrideMaterial: null, overrideVersion: - 1
+			};
+
+			this._shadowFastPassMap.set( key, pass );
+			this._shadowFastPassList.push( pass );
+
+		}
+
+		pass.serial = ++ this._shadowFastSerial;
+		pass.frame = frame;
+
+		if ( pass.renderContext !== renderContext || pass.camera !== camera || pass.scene !== scene || pass.lightsNode !== lightsNode || pass.renderTarget !== this._renderTarget ||
+			pass.contextNode !== contextNode || pass.contextNodeVersion !== contextNode.version || pass.clippingContext !== clippingContext ||
+			( clippingContext !== null && ( pass.clippingVersion !== clippingContext.version || pass.clippingKey !== clippingContext.cacheKey ) ) ||
+			pass.overrideMaterial !== overrideMaterial || ( overrideMaterial !== null && pass.overrideVersion !== overrideMaterial.version ) ) {
+
+			pass.epoch ++;
+			pass.renderContext = renderContext;
+			pass.camera = camera;
+			pass.scene = scene;
+			pass.lightsNode = lightsNode;
+			pass.renderTarget = this._renderTarget;
+			pass.contextNode = contextNode;
+			pass.contextNodeVersion = contextNode.version;
+			pass.clippingContext = clippingContext;
+			pass.clippingVersion = clippingContext !== null ? clippingContext.version : - 1;
+			pass.clippingKey = clippingContext !== null ? clippingContext.cacheKey : null;
+			pass.overrideMaterial = overrideMaterial;
+			pass.overrideVersion = overrideMaterial !== null ? overrideMaterial.version : - 1;
+
+		}
+
+		this.backend._shadowFastState = null;
+
+		return pass;
+
+	}
+
+	/**
+	 * Drops the records not drawn for `_shadowFastKeep` frames, and the passes (shadow maps) not rendered for as
+	 * long, with all their records (perf3-gl `glShadowFast`): a removed caster, an unloaded level or a removed light
+	 * leaves nothing referenced and no arena slot allocated.
+	 *
+	 * @private
+	 * @param {number} frame - The current frame (node frame id).
+	 */
+	_shadowFastSweep( frame ) {
+
+		const keep = this._shadowFastKeep;
+		const passes = this._shadowFastPassList;
+
+		for ( let p = passes.length - 1; p >= 0; p -- ) {
+
+			const pass = passes[ p ];
+			const dead = frame - pass.frame > keep;
+			const records = pass.records;
+
+			let n = 0;
+
+			for ( let i = 0, l = records.length; i < l; i ++ ) {
+
+				const rec = records[ i ];
+
+				if ( dead === true || frame - rec.lastUse > keep ) this._shadowFastDrop( rec );
+				else records[ n ++ ] = rec;
+
+			}
+
+			records.length = n;
+
+			if ( dead === true ) {
+
+				pass.list.length = 0;
+				passes.splice( p, 1 );
+				this._shadowFastPassMap.delete( pass.key );
+
+			}
+
+		}
+
+	}
+
+	/**
+	 * Drops a fast record (perf3-gl `glShadowFast`): releases its arena slots and forgets it.
+	 *
+	 * @private
+	 * @param {Object} rec - The record.
+	 */
+	_shadowFastDrop( rec ) {
+
+		if ( rec.groups !== null ) this.backend.shadowFastRelease( rec );
+
+		rec.ok = false;
+		rec.dropped = true;
+
+		const records = this._shadowFastObjects.get( rec.object );
+
+		if ( records !== undefined ) {
+
+			const i = records.indexOf( rec );
+
+			if ( i !== - 1 ) records.splice( i, 1 );
+			if ( records.length === 0 ) this._shadowFastObjects.delete( rec.object );
+
+		}
+
+		const renderObject = rec.renderObject;
+
+		if ( renderObject !== null && renderObject._shadowFastRecords !== undefined ) {
+
+			const i = renderObject._shadowFastRecords.indexOf( rec );
+
+			if ( i !== - 1 ) renderObject._shadowFastRecords.splice( i, 1 );
+
+		}
+
+		rec.renderObject = null;
+		rec.material = null;
+		rec.geometry = null;
+		rec.plan = null;
+		rec.state = null;
+		rec.sharedGroups = null;
+
+		this._shadowFastStats.dropped ++;
+
+	}
+
+	/**
+	 * Sets a non-enumerable property on a renderer-internal object (node builder state, bind group, render object;
+	 * perf3-gl `glShadowFast`).
+	 *
+	 * @private
+	 * @param {Object} target - The object.
+	 * @param {string} name - The property name.
+	 * @param {any} value - The value.
+	 */
+	_shadowFastSet( target, name, value ) {
+
+		if ( Object.prototype.hasOwnProperty.call( target, name ) === true ) target[ name ] = value;
+		else Object.defineProperty( target, name, { value, writable: true, configurable: true, enumerable: false } );
+
+	}
+
+	/**
+	 * The fast records of a caster (perf3-gl `glShadowFast`; for statistics and tests).
+	 *
+	 * @private
+	 * @param {Object3D} object - The caster.
+	 * @return {Array<Object>} The records.
+	 */
+	_shadowFastRecordsOf( object ) {
+
+		return this._shadowFastObjects.get( object ) || [];
+
+	}
+
+	/**
+	 * A new fast record (perf3-gl `glShadowFast`): one object shape for all records.
+	 *
+	 * @private
+	 * @param {Object3D} object - The caster.
+	 * @param {?Object} group - The geometry group.
+	 * @param {Object} pass - The pass state of the render context.
+	 * @return {Object} The record.
+	 */
+	_shadowFastRecord( object, group, pass ) {
+
+		return {
+			object, group, pass, ok: false, dropped: false, reason: null, epoch: - 1, lastUse: 0, builtFrame: 0, overrideTransparent: false,
+			renderObject: null, pipeline: null, state: null, plan: null, sharedGroups: null,
+			material: null, materialVersion: - 1, overrideMaterial: null, geometry: null, clippingContext: null, receiveShadow: false,
+			alphaTest: 0, alphaMap: null, materialSide: 0, shadowSide: null, side: 0, transparent: false, transmission: 0,
+			transmissionNode: null, backdropNode: null, positionNode: null, displacementMap: null, displacementScale: 0, displacementBias: 0,
+			alphaMapState: null, displacementMapState: null,
+			disposeVersion: - 1, attributeNames: null, attributes: null, attributeNodes: null, objectAttributes: null, versioned: null, versions: null, index: null,
+			groups: null, packet: null, packetEpoch: - 1, programGPU: null, indexData: null
+		};
+
+	}
+
+	/**
+	 * Draws a caster of a lean shadow render (perf3-gl `glShadowFast`): with its fast record if the record still
+	 * applies, else through the shadow render object function (the full path), after which the record is (re)built
+	 * from the render object that path drew.
+	 *
+	 * @private
+	 * @param {Object3D} object - The caster.
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Material} material - The caster's material.
+	 * @param {?Object} group - The geometry group.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @param {Camera} camera - The shadow camera.
+	 * @param {Scene} scene - The scene.
+	 * @param {LightsNode} lightsNode - The lights node.
+	 * @param {Function} renderObjectFunction - The shadow render object function.
+	 * @param {Object} pass - The pass state of the render context (see _shadowFastPass()).
+	 * @param {number} slot - The caster's index in the render's caster list (records are looked up there first).
+	 */
+	_shadowFastItem( object, geometry, material, group, clippingContext, camera, scene, lightsNode, renderObjectFunction, pass, slot ) {
+
+		const backend = this.backend;
+		const serial = pass.serial;
+		const list = pass.list;
+
+		// the record: at the caster's index in the last render of this render context, else in the caster's records
+
+		let rec = list[ slot ];
+
+		if ( rec === undefined || rec === null || rec.object !== object || rec.group !== group || rec.dropped === true ) {
+
+			rec = null;
+
+			const records = this._shadowFastObjects.get( object );
+
+			if ( records !== undefined ) {
+
+				for ( let i = 0, l = records.length; i < l; i ++ ) {
+
+					const r = records[ i ];
+
+					if ( r.pass === pass && r.object === object && r.group === group ) {
+
+						rec = r;
+						break;
+
+					}
+
+				}
+
+			}
+
+			list[ slot ] = rec;
+
+		}
+
+		if ( rec !== null ) rec.lastUse = pass.frame;
+
+		if ( rec !== null && rec.ok === true && rec.epoch === pass.epoch && this._shadowFastShared( rec, serial ) === true && this._shadowFastValid( rec, object, geometry, material, clippingContext ) === true ) {
+
+			const renderObject = rec.renderObject;
+
+			renderObject.drawRange = geometry.drawRange;
+			renderObject.group = group;
+
+			// the refresh plan's node updates (Bindings.refreshByPlan(); its frame/render nodes ran already if a
+			// full-path draw of the same node builder state happened in this render)
+
+			const nodeFrame = this._nodes.getNodeFrameForRender( renderObject );
+			const plan = rec.plan;
+			const nodes = plan.nodes;
+			const once = plan.once;
+			const types = plan.types;
+			const skipGroups = this.iwsdkPerf.glGroupSkip !== false;
+			const stateUpdated = rec.state._shadowFastSerial === serial;
+
+			for ( let i = 0, l = nodes.length; i < l; i ++ ) {
+
+				const node = nodes[ i ];
+				const kind = once[ i ];
+
+				if ( kind === 1 ) {
+
+					if ( stateUpdated === true && node.updateType === types[ i ] ) continue;
+
+				} else if ( kind >= 2 && node.updateType === types[ i ] ) {
+
+					if ( kind === 3 && skipGroups === true ) continue;
+
+					node.update( nodeFrame );
+					continue;
+
+				}
+
+				nodeFrame.updateNode( node );
+
+			}
+
+			// a node the plan runs but does not track can have put another texture into a texture node of the plan
+			// (the shadow material's reference to the caster's map): the packet would bind the old one, so this draw
+			// takes the full path (which re-checks the textures after its nodes too) and the record is rebuilt
+
+			if ( plan.textures.length > 0 && this._shadowFastTexturesChanged( plan.textures ) === true ) {
+
+				rec.epoch = - 1;
+				this._shadowFastStats.textureChanges ++;
+
+			} else {
+
+				// the per-caster state renderObject() gives the shadow material (side, transparent)
+
+				const overrideMaterial = rec.overrideMaterial;
+				const side = overrideMaterial.side;
+				const transparent = overrideMaterial.transparent;
+
+				overrideMaterial.side = rec.side;
+				overrideMaterial.transparent = rec.overrideTransparent;
+
+				backend.shadowFastDraw( rec, object.matrixWorld.determinantAffine() < 0 );
+
+				overrideMaterial.side = side;
+				overrideMaterial.transparent = transparent;
+
+				this._shadowFastStats.fast ++;
+
+				return;
+
+			}
+
+		}
+
+		// the full path (statistics: why, see _shadowFastWhy())
+
+		const stats = this._shadowFastStats;
+		const why = stats.reasonsOn === true ? this._shadowFastWhy( rec, object, geometry, material, clippingContext, serial ) : null;
+
+		if ( why !== null ) stats.fullReasons[ why ] = ( stats.fullReasons[ why ] || 0 ) + 1;
+
+		backend._shadowFastLast = null;
+
+		renderObjectFunction( object, scene, camera, geometry, material, group, lightsNode, clippingContext, null );
+
+		backend._shadowFastState = null;
+
+		stats.full ++;
+
+		const renderObject = backend._shadowFastLast;
+
+		backend._shadowFastLast = null;
+
+		if ( renderObject === null || renderObject.object !== object || renderObject.context !== pass.renderContext ) {
+
+			list[ slot ] = null;
+
+			return;
+
+		}
+
+		// the shared groups of the render object (the shadow camera's) and the frame/render nodes of its node builder
+		// state are up to date in this render
+
+		this._shadowFastSet( renderObject.getNodeBuilderState(), '_shadowFastSerial', serial );
+
+		const bindings = renderObject.getBindings();
+
+		for ( let i = 0, l = bindings.length; i < l; i ++ ) {
+
+			const bindGroup = bindings[ i ];
+
+			if ( bindGroup.bindings.length > 0 && bindGroup.bindings[ 0 ].groupNode.shared === true ) this._shadowFastSet( bindGroup, '_shadowFastSerial', serial );
+
+		}
+
+		if ( rec === null ) {
+
+			rec = this._shadowFastRecord( object, group, pass );
+			rec.lastUse = pass.frame;
+
+			const records = this._shadowFastObjects.get( object );
+
+			if ( records === undefined ) this._shadowFastObjects.set( object, [ rec ] );
+			else records.push( rec );
+
+			pass.records.push( rec );
+			list[ slot ] = rec;
+
+		} else if ( rec.renderObject === renderObject && rec.material === material && rec.materialVersion === material.version && rec.epoch === pass.epoch ) {
+
+			// rejected before and nothing it depends on changed (rejections are retried every 60 frames: callbacks,
+			// clipping or a full arena can go away), or still valid (the full path ran for the shared groups)
+
+			if ( rec.ok === false ? pass.frame - rec.builtFrame < 60 : this._shadowFastValid( rec, object, geometry, material, clippingContext ) === true ) return;
+
+		}
+
+		if ( why !== null ) stats.buildReasons[ why ] = ( stats.buildReasons[ why ] || 0 ) + 1;
+
+		this._shadowFastBuild( rec, renderObject, object, geometry, material, clippingContext, camera, scene );
+
+	}
+
+	/**
+	 * Why a caster takes the full path (perf3-gl `glShadowFast` statistics, `renderer._shadowFastStats.reasonsOn`):
+	 * the first check of _shadowFastItem() / _shadowFastValid() that fails, as a name.
+	 *
+	 * @private
+	 * @return {string} The reason.
+	 */
+	_shadowFastWhy( rec, object, geometry, material, clippingContext, serial ) {
+
+		if ( rec === null ) return 'no record';
+		if ( rec.ok === false ) return 'rejected: ' + rec.reason;
+		if ( rec.epoch !== rec.pass.epoch ) return rec.epoch === - 1 ? 'texture changed after nodes' : 'render inputs (pass epoch)';
+		if ( this._shadowFastShared( rec, serial ) === false ) return 'shared group not refreshed yet';
+
+		const renderObject = rec.renderObject;
+
+		if ( renderObject._shadowFastDisposed !== false ) return 'render object disposed';
+		if ( renderObject.pipeline !== rec.pipeline ) return 'pipeline';
+		if ( material !== rec.material ) return 'material';
+		if ( material.version !== rec.materialVersion ) return 'material version';
+		if ( geometry !== rec.geometry ) return 'geometry';
+		if ( clippingContext !== rec.clippingContext ) return 'clipping context';
+		if ( object.receiveShadow !== rec.receiveShadow ) return 'receiveShadow';
+		if ( this._attributes.disposeVersion !== rec.disposeVersion ) return 'disposeVersion';
+		if ( material.alphaTest !== rec.alphaTest || material.alphaMap !== rec.alphaMap || material.side !== rec.materialSide || material.shadowSide !== rec.shadowSide ) return 'override values (alphaTest/alphaMap/side)';
+		if ( material.transparent !== rec.transparent || material.transmission !== rec.transmission || material.transmissionNode !== rec.transmissionNode || material.backdropNode !== rec.backdropNode ) return 'override values (transparent)';
+		if ( material.positionNode !== rec.positionNode || material.displacementMap !== rec.displacementMap || material.displacementScale !== rec.displacementScale || material.displacementBias !== rec.displacementBias ) return 'override values (position/displacement)';
+
+		const proto = this._shadowFastProto;
+
+		if ( object.onBeforeRender !== proto.onBeforeRender || object.onAfterRender !== proto.onAfterRender || object.onBeforeShadow !== proto.onBeforeShadow || object.onAfterShadow !== proto.onAfterShadow ) return 'callbacks';
+
+		for ( let i = 0; i < rec.attributeNames.length; i ++ ) if ( geometry.attributes[ rec.attributeNames[ i ] ] !== rec.attributes[ i ] ) return 'attribute replaced';
+		if ( geometry.index !== rec.index ) return 'index';
+		for ( let i = 0; i < rec.attributeNodes.length; i ++ ) if ( rec.attributeNodes[ i ].getObjectAttribute( object ) !== rec.objectAttributes[ i ] ) return 'object attribute';
+		if ( rec.alphaMapState !== null && this._shadowFastTextureEquals( rec.alphaMapState, rec.alphaMap ) === false ) return 'alphaMap version/transform';
+		if ( rec.displacementMapState !== null && this._shadowFastTextureEquals( rec.displacementMapState, rec.displacementMap ) === false ) return 'displacementMap version/transform';
+		if ( rec.plan.textures.length > 0 && this._shadowFastTexturesChanged( rec.plan.textures ) === true ) return 'plan texture';
+
+		return 'unknown';
+
+	}
+
+	/**
+	 * Whether the shared groups of a fast record's render object (the shadow camera's) were refreshed in the current
+	 * lean shadow render by a full-path draw (perf3-gl `glShadowFast`): the first render object of each observer in
+	 * a render refreshes them (the shared refresh), the fast path does not.
+	 *
+	 * @private
+	 * @param {Object} rec - The fast record.
+	 * @param {number} serial - The number of this lean shadow render.
+	 * @return {boolean} Whether they are up to date.
+	 */
+	_shadowFastShared( rec, serial ) {
+
+		const shared = rec.sharedGroups;
+
+		for ( let i = 0, l = shared.length; i < l; i ++ ) {
+
+			if ( shared[ i ]._shadowFastSerial !== serial ) return false;
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Whether a fast record still applies to the caster (perf3-gl `glShadowFast`): the inputs of the render object
+	 * lookup, the observer and the refresh plan it was built from are unchanged (the ones common to the render are
+	 * checked per render, see _shadowFastPass()).
+	 *
+	 * @private
+	 * @param {Object} rec - The fast record.
+	 * @param {Object3D} object - The caster.
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Material} material - The caster's material.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @return {boolean} Whether the record applies.
+	 */
+	_shadowFastValid( rec, object, geometry, material, clippingContext ) {
+
+		const renderObject = rec.renderObject;
+
+		if ( renderObject._shadowFastDisposed !== false || renderObject.pipeline !== rec.pipeline ) return false;
+
+		if ( material !== rec.material || material.version !== rec.materialVersion || geometry !== rec.geometry || clippingContext !== rec.clippingContext ) return false;
+
+		if ( object.receiveShadow !== rec.receiveShadow || material.allowOverride !== true || this._attributes.disposeVersion !== rec.disposeVersion ) return false;
+
+		// the values renderObject() copies from the source material into the shadow material
+
+		if ( material.alphaTest !== rec.alphaTest || material.alphaMap !== rec.alphaMap || material.side !== rec.materialSide || material.shadowSide !== rec.shadowSide ||
+			material.transparent !== rec.transparent || material.transmission !== rec.transmission || material.transmissionNode !== rec.transmissionNode ||
+			material.backdropNode !== rec.backdropNode || material.positionNode !== rec.positionNode || material.displacementMap !== rec.displacementMap ||
+			material.displacementScale !== rec.displacementScale || material.displacementBias !== rec.displacementBias ) return false;
+
+		const proto = this._shadowFastProto;
+
+		if ( object.onBeforeRender !== proto.onBeforeRender || object.onAfterRender !== proto.onAfterRender ||
+			object.onBeforeShadow !== proto.onBeforeShadow || object.onAfterShadow !== proto.onAfterShadow ) return false;
+
+		// geometry: attributes (the same objects, versions), index, object attribute nodes
+
+		const names = rec.attributeNames;
+		const attributes = rec.attributes;
+		const geometryAttributes = geometry.attributes;
+
+		for ( let i = 0, l = names.length; i < l; i ++ ) {
+
+			if ( geometryAttributes[ names[ i ] ] !== attributes[ i ] ) return false;
+
+		}
+
+		if ( geometry.index !== rec.index ) return false;
+
+		const attributeNodes = rec.attributeNodes;
+
+		for ( let i = 0, l = attributeNodes.length; i < l; i ++ ) {
+
+			if ( attributeNodes[ i ].getObjectAttribute( object ) !== rec.objectAttributes[ i ] ) return false;
+
+		}
+
+		// the version and uv transform of the source's alphaMap / displacementMap (the shadow material's tracked
+		// copies of them are in the record's slot)
+
+		if ( rec.alphaMapState !== null && this._shadowFastTextureEquals( rec.alphaMapState, rec.alphaMap ) === false ) return false;
+		if ( rec.displacementMapState !== null && this._shadowFastTextureEquals( rec.displacementMapState, rec.displacementMap ) === false ) return false;
+
+		// textures of the refresh plan (Bindings.planTexturesChanged())
+
+		const textures = rec.plan.textures;
+
+		if ( textures.length > 0 && this._shadowFastTexturesChanged( textures ) === true ) return false;
+
+		// attribute / index data rewritten in place (the same objects, a new version: instance matrices that move every
+		// frame, CPU-animated vertices): uploaded here, as the full path's geometry update does (Geometries
+		// .updateForRender(): uploads what changed, after flushing recorded draws), and the record stays valid. Nothing
+		// else of the shadow draw depends on the data (skinned and morphed casters have no record).
+
+		const versioned = rec.versioned;
+		const versions = rec.versions;
+
+		for ( let i = 0, l = versioned.length; i < l; i ++ ) {
+
+			if ( versioned[ i ].version !== versions[ i ] ) {
+
+				this._geometries.updateForRender( renderObject );
+
+				for ( let j = 0; j < l; j ++ ) versions[ j ] = versioned[ j ].version;
+
+				this._shadowFastStats.dataUploads ++;
+
+				break;
+
+			}
+
+		}
+
+		return true;
+
+	}
+
+	/**
+	 * Whether a texture binding of a refresh plan no longer holds its texture node's texture or version
+	 * (`Bindings.planTexturesChanged()`, perf3-gl `glShadowFast`).
+	 *
+	 * @private
+	 * @param {Array<Binding>} textures - The plan's texture bindings.
+	 * @return {boolean} Whether one changed.
+	 */
+	_shadowFastTexturesChanged( textures ) {
+
+		for ( let i = 0, l = textures.length; i < l; i ++ ) {
+
+			const binding = textures[ i ];
+			const texture = binding.texture;
+
+			if ( texture === null || binding.textureNode.value !== texture || binding.version !== texture.version || texture.isStorageTexture === true ) return true;
+
+		}
+
+		return false;
+
+	}
+
+	/**
+	 * The version and uv transform of a texture (perf3-gl `glShadowFast`), as the observer compares them.
+	 *
+	 * @private
+	 * @param {Texture} texture - The texture.
+	 * @return {Array<number>} The state.
+	 */
+	_shadowFastTextureState( texture ) {
+
+		const m = texture.matrix.elements;
+
+		return [ texture.version, texture.matrixAutoUpdate === true ? 1 : 0, texture.offset.x, texture.offset.y, texture.repeat.x, texture.repeat.y,
+			texture.center.x, texture.center.y, texture.rotation, m[ 0 ], m[ 1 ], m[ 2 ], m[ 3 ], m[ 4 ], m[ 5 ], m[ 6 ], m[ 7 ], m[ 8 ] ];
+
+	}
+
+	/**
+	 * Whether a texture still has the version and uv transform of a state (perf3-gl `glShadowFast`; the uv transform
+	 * as `NodeMaterialObserver.equalsTextureTransform()` compares it).
+	 *
+	 * @private
+	 * @param {Array<number>} state - The state (see _shadowFastTextureState()).
+	 * @param {Texture} texture - The texture.
+	 * @return {boolean} Whether it is unchanged.
+	 */
+	_shadowFastTextureEquals( state, texture ) {
+
+		if ( state[ 0 ] !== texture.version || state[ 1 ] !== ( texture.matrixAutoUpdate === true ? 1 : 0 ) ) return false;
+
+		if ( texture.matrixAutoUpdate === true ) {
+
+			return state[ 2 ] === texture.offset.x && state[ 3 ] === texture.offset.y && state[ 4 ] === texture.repeat.x && state[ 5 ] === texture.repeat.y &&
+				state[ 6 ] === texture.center.x && state[ 7 ] === texture.center.y && state[ 8 ] === texture.rotation;
+
+		}
+
+		const m = texture.matrix.elements;
+
+		for ( let i = 0; i < 9; i ++ ) if ( state[ 9 + i ] !== m[ i ] ) return false;
+
+		return true;
+
+	}
+
+	/**
+	 * Builds the fast record of a caster from the render object its full-path draw used (perf3-gl `glShadowFast`),
+	 * or marks it rejected.
+	 *
+	 * @private
+	 * @param {Object} rec - The fast record.
+	 * @param {RenderObject} renderObject - The render object.
+	 * @param {Object3D} object - The caster.
+	 * @param {BufferGeometry} geometry - The geometry.
+	 * @param {Material} material - The caster's material.
+	 * @param {ClippingContext} clippingContext - The clipping context.
+	 * @param {Camera} camera - The shadow camera.
+	 * @param {Scene} scene - The scene.
+	 */
+	_shadowFastBuild( rec, renderObject, object, geometry, material, clippingContext, camera, scene ) {
+
+		const backend = this.backend;
+
+		if ( rec.groups !== null ) backend.shadowFastRelease( rec );
+
+		rec.ok = false;
+		rec.renderObject = renderObject;
+		rec.material = material;
+		rec.materialVersion = material.version;
+		rec.builtFrame = rec.pass.frame;
+
+		if ( this._shadowFastProto === null ) this._shadowFastProto = Object.getPrototypeOf( Scene.prototype );
+
+		const proto = this._shadowFastProto;
+		const overrideMaterial = scene.overrideMaterial;
+
+		const sourceSide = material.shadowSide !== null ? material.shadowSide : ( material.side === FrontSide ? BackSide : material.side === BackSide ? FrontSide : material.side );
+		const transparent = material.transparent || material.transmission > 0 || ( material.transmissionNode && material.transmissionNode.isNode ) || ( material.backdropNode && material.backdropNode.isNode );
+
+		// the first reason the caster cannot be drawn fast, or null
+
+		let reason = null;
+
+		if ( object.isMesh !== true ) reason = 'not a mesh';
+		else if ( object.isSkinnedMesh === true ) reason = 'skinned';
+		else if ( object.isBatchedMesh === true ) reason = 'batched';
+		else if ( Array.isArray( object.material ) === true || object.material !== material ) reason = 'multi-material';
+		else if ( material.allowOverride !== true ) reason = 'allowOverride';
+		else if ( material.wireframe === true ) reason = 'wireframe';
+		else if ( overrideMaterial === null || overrideMaterial.isShadowPassMaterial !== true || renderObject.material !== overrideMaterial ) reason = 'override material';
+		else if ( renderObject.geometry !== geometry || renderObject.camera !== camera || camera.isArrayCamera === true ) reason = 'render object';
+		else if ( object.onBeforeRender !== proto.onBeforeRender || object.onAfterRender !== proto.onAfterRender ||
+			object.onBeforeShadow !== proto.onBeforeShadow || object.onAfterShadow !== proto.onAfterShadow ) reason = 'callbacks';
+		else if ( transparent && sourceSide === DoubleSide && overrideMaterial.forceSinglePass === false ) reason = 'two passes';
+		else if ( object.morphTargetInfluences !== undefined && object.morphTargetInfluences.length > 0 ) reason = 'morph targets';
+		else if ( clippingContext !== rec.pass.clippingContext || ( clippingContext !== null && ( clippingContext.unionPlanes.length > 0 || clippingContext.intersectionPlanes.length > 0 ) ) ) reason = 'clipping';
+		else if ( renderObject.hardwareClippingPlanes !== 0 ) reason = 'clipping';
+
+		let plan = false;
+
+		if ( reason === null ) {
+
+			plan = this._bindings.getRefreshPlan( renderObject );
+
+			if ( plan === false ) reason = 'no refresh plan';
+			else if ( plan.updateBefore === true || plan.updateAfter === true ) reason = 'update before/after nodes';
+
+		}
+
+		if ( reason === null ) {
+
+			const state = renderObject.getNodeBuilderState();
+
+			// the geometry attributes by name, the object attribute nodes, the version holders of both
+
+			const attributeNames = [];
+			const attributes = [];
+			const attributeNodes = [];
+			const objectAttributes = [];
+			const versioned = [];
+
+			for ( const nodeAttribute of state.nodeAttributes ) {
+
+				let attribute;
+
+				if ( nodeAttribute.node && nodeAttribute.node.attribute ) {
+
+					attribute = nodeAttribute.node.getObjectAttribute( object );
+					attributeNodes.push( nodeAttribute.node );
+					objectAttributes.push( attribute );
+
+				} else {
+
+					attribute = geometry.getAttribute( nodeAttribute.name );
+					attributeNames.push( nodeAttribute.name );
+					attributes.push( attribute );
+
+				}
+
+				if ( attribute === undefined || attribute === null ) continue;
+
+				if ( attribute.isStorageBufferAttribute === true || attribute.isStorageInstancedBufferAttribute === true ) reason = 'storage attribute';
+
+				const holder = attribute.isInterleavedBufferAttribute === true ? attribute.data : attribute;
+
+				if ( versioned.indexOf( holder ) === - 1 ) versioned.push( holder );
+
+			}
+
+			const index = geometry.index;
+
+			if ( index !== null ) versioned.push( index );
+			if ( geometry.indirect !== null && geometry.indirect !== undefined ) reason = 'indirect';
+
+			rec.attributeNames = attributeNames;
+			rec.attributes = attributes;
+			rec.attributeNodes = attributeNodes;
+			rec.objectAttributes = objectAttributes;
+			rec.versioned = versioned;
+			rec.versions = versioned.map( ( holder ) => holder.version );
+			rec.index = index;
+			rec.state = state;
+			rec.sharedGroups = renderObject.getBindings().filter( ( bindGroup ) => bindGroup.bindings.length > 0 && bindGroup.bindings[ 0 ].groupNode.shared === true );
+
+		}
+
+		if ( reason === null && backend.shadowFastPrepare( rec, renderObject, plan ) === false ) reason = 'bindings';
+
+		if ( reason !== null ) {
+
+			backend.shadowFastRelease( rec );
+			rec.groups = null;
+			rec.reason = reason;
+			rec.epoch = rec.pass.epoch;
+
+			const stats = this._shadowFastStats;
+
+			stats.rejected ++;
+			stats.reasons[ reason ] = ( stats.reasons[ reason ] || 0 ) + 1;
+
+			return;
+
+		}
+
+		rec.plan = plan;
+		rec.reason = null;
+		rec.epoch = rec.pass.epoch;
+		rec.pipeline = renderObject.pipeline;
+		rec.overrideMaterial = overrideMaterial;
+		rec.geometry = geometry;
+		rec.clippingContext = clippingContext;
+		rec.receiveShadow = object.receiveShadow;
+		rec.alphaTest = material.alphaTest;
+		rec.alphaMap = material.alphaMap;
+		rec.materialSide = material.side;
+		rec.shadowSide = material.shadowSide;
+		rec.side = sourceSide;
+		rec.overrideTransparent = transparent; // what renderObject() assigns to the shadow material's `transparent`
+		rec.transparent = material.transparent;
+		rec.transmission = material.transmission;
+		rec.transmissionNode = material.transmissionNode;
+		rec.backdropNode = material.backdropNode;
+		rec.positionNode = material.positionNode;
+		rec.displacementMap = material.displacementMap;
+		rec.displacementScale = material.displacementScale;
+		rec.displacementBias = material.displacementBias;
+		rec.alphaMapState = material.alphaMap ? this._shadowFastTextureState( material.alphaMap ) : null;
+		rec.displacementMapState = material.displacementMap ? this._shadowFastTextureState( material.displacementMap ) : null;
+		rec.disposeVersion = this._attributes.disposeVersion;
+
+		// a disposed render object (object, material or geometry disposed, rebuilt) ends its records
+
+		if ( renderObject._shadowFastDisposed === undefined ) {
+
+			this._shadowFastSet( renderObject, '_shadowFastDisposed', false );
+			this._shadowFastSet( renderObject, '_shadowFastRecords', [] );
+
+			const onDispose = renderObject.onDispose;
+
+			renderObject.onDispose = () => {
+
+				renderObject._shadowFastDisposed = true;
+
+				for ( const r of renderObject._shadowFastRecords ) {
+
+					if ( r.renderObject === renderObject && r.groups !== null ) backend.shadowFastRelease( r );
+
+					r.ok = false;
+
+				}
+
+				renderObject._shadowFastRecords.length = 0;
+
+				onDispose();
+
+			};
+
+		}
+
+		if ( renderObject._shadowFastRecords.indexOf( rec ) === - 1 ) renderObject._shadowFastRecords.push( rec );
+
+		rec.ok = true;
+		this._shadowFastStats.built ++;
 
 	}
 

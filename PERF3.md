@@ -5,7 +5,8 @@ perf3 is [three.js](https://github.com/mrdoob/three.js) with patches for the
 and per-frame CPU and GPU savings for `WebGPURenderer` on its WebGPU and WebGL 2 backends. Each release is one three
 release plus a stack of commits; the API is three's, so it installs in place of `three`.
 
-`WebGLRenderer` (`three`, `build/three.module.js` / `three.core.js`) is untouched. The patches change
+`WebGLRenderer` (`three`, `build/three.module.js` / `three.core.js`) has multiview and its own perf groups, see
+"WebGLRenderer" below. The other patches change
 `WebGPURenderer` and its WebGL 2 fallback (`three/webgpu`, `three/tsl`).
 
 ## Install
@@ -345,6 +346,36 @@ renderers, the difference was in the bins' render stage; a flat fragment shader 
   per-render-object work in three's renderer (`refreshByPlan`, `NodeMaterialObserver`, `RenderObjects.get`).
 - `glKick` is a workaround for Quest Browser; the real fix is a periodic command-buffer flush in Chromium on Android.
 - `mvLights` assumes the two views' rotations are equal (Quest, IWER); it falls back to per-view selects otherwise.
+
+## WebGLRenderer
+
+For IWSDK 1.x, which stays on `WebGLRenderer` (`onBeforeCompile`, `ShaderMaterial`). Replaces super-three 0.185.
+
+Multiview: `new WebGLRenderer( { multiviewStereo: true } )` renders both eyes in one pass with `OCULUS_multiview`;
+`renderer.xr.isMultiview` tells whether the session does. Ported from super-three 0.185, with these fixes:
+
+- Textures first used during a multiview pass are uploaded after the outermost `render()` (super-three queued them and
+  never uploaded them; IWSDK 1.1+ works around it, and its hook still works).
+- Transmission materials work (super-three: exception in `refreshTransmissionUniforms`, and the shader did not
+  compile). The transmission pass is rendered once, with the camera that covers both views.
+- `BatchedMesh` draws (its shader did not compile with multiview), and its per-object culling with array cameras uses
+  the mesh's local frame (a bug in three).
+- Program variants (new in r187) are keyed by the number of views, so a material also drawn into a render target
+  keeps its multiview program.
+
+Not ported from super-three: `setPoseTarget()`, `getCameraPose()`, `layersEnabled` / `addLayer()` / `removeLayer()` /
+`updateLayers()`, `renderer.setTexture2D()`, the legacy `Geometry` branch of `ObjectLoader`. IWSDK uses none of them.
+
+Perf groups (`renderer.iwsdkPerf.<group>`, `globalThis.__iwsdkPerf`):
+
+| Group | What |
+|---|---|
+| `mvMatrices` | When the two views differ in translation only, the second model view matrix takes one column and the normal matrix is copied. Same bits as the full computation. The typed arrays are uploaded directly in either mode, without flattening matrix objects. |
+| `lightFlags` | The 12 `needsUpdate` flags of a material's light uniforms are written only when they change. |
+| `glKick` | As on the WebGL 2 backend: commands go to the GPU process every 0.25 ms while the frame is recorded. On by default only in immersive sessions of Quest Browser, off in IWER native. |
+
+r187 also computes the DFG lookup once per fragment instead of twice per light, and changes direct lighting slightly
+(diffuse is reduced by the reflected part), so lit materials look slightly different from r185.
 
 ## Tests
 

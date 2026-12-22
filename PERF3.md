@@ -347,7 +347,7 @@ renderers, the difference was in the bins' render stage; a flat fragment shader 
 - `glKick` is a workaround for Quest Browser; the real fix is a periodic command-buffer flush in Chromium on Android.
 - `mvLights` assumes the two views' rotations are equal (Quest, IWER); it falls back to per-view selects otherwise.
 
-## WebGLRenderer
+## WebGLRenderer (0.187.4)
 
 For IWSDK 1.x, which stays on `WebGLRenderer` (`onBeforeCompile`, `ShaderMaterial`). Replaces super-three 0.185.
 
@@ -376,6 +376,11 @@ Perf groups (`renderer.iwsdkPerf.<group>`, `globalThis.__iwsdkPerf`):
 
 r187 also computes the DFG lookup once per fragment instead of twice per light, and changes direct lighting slightly
 (diffuse is reduced by the reflected part), so lit materials look slightly different from r185.
+
+Measured on a Quest 3 (Quest Browser 157), IWSDK bench app, page fps super-three 0.185 -> perf3 (90 Hz):
+16 point lights 38 -> 73 (mostly r187 itself), 2000 draws 47 -> 60, 2000 shared-material draws 63 -> 84,
+1000 draws 81 -> 89, 1000 moving objects 80 -> 88. 10k instances (20 fps), skinned meshes, UI, particles, shadows and
+the kitchen are unchanged. proto-showcase-vr, at its 72 Hz target: 70.8 -> 71.8, same GPU time.
 
 Moving an app from super-three 0.185:
 

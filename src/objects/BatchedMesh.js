@@ -1615,6 +1615,7 @@ class BatchedMesh extends Mesh {
 		const perObjectFrustumCulled = this.perObjectFrustumCulled;
 		const indirectTexture = this._indirectTexture;
 		const indirectArray = indirectTexture.image.data;
+		let indirectChanged = indirectTexture.version === 0;
 
 		const frustum = camera.isArrayCamera ? _frustumArray : _frustum;
 		// prepare the frustum in the local frame
@@ -1721,7 +1722,13 @@ class BatchedMesh extends Mesh {
 
 				}
 
-				indirectArray[ multiDrawCount ] = item.index;
+				if ( indirectArray[ multiDrawCount ] !== item.index ) {
+
+					indirectArray[ multiDrawCount ] = item.index;
+					indirectChanged = true;
+
+				}
+
 				multiDrawCount ++;
 
 			}
@@ -1775,7 +1782,13 @@ class BatchedMesh extends Mesh {
 
 						}
 
-						indirectArray[ multiDrawCount ] = i;
+						if ( indirectArray[ multiDrawCount ] !== i ) {
+
+							indirectArray[ multiDrawCount ] = i;
+							indirectChanged = true;
+
+						}
+
 						multiDrawCount ++;
 
 					}
@@ -1786,7 +1799,8 @@ class BatchedMesh extends Mesh {
 
 		}
 
-		indirectTexture.needsUpdate = true;
+		// this runs between the draws of a render pass, where an upload can be expensive
+		if ( indirectChanged ) indirectTexture.needsUpdate = true;
 		this._multiDrawCount = multiDrawCount;
 		this._mergedDrawCount = mergedDrawCount;
 		this._multiDrawBytesPerElement = bytesPerElement;

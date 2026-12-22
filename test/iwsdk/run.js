@@ -43,7 +43,8 @@ const GL_VARIANTS = [ 'eager', 'noDraw', 'noShared', 'noCpu2', 'noShadowLean', '
 const SUITES = {
 	perf3: [ 'fast', 'verify', 'original', ...GL_VARIANTS ],
 	gl: [ 'on', 'off', 'original', 'verify', 'subdata', 'orphan', ...GL_VARIANTS ],
-	fix: [ 'on', 'original' ]
+	fix: [ 'on', 'original' ],
+	webgl: [ 'on', 'original' ]
 };
 
 // perf3-gl groups by area (see PERF3.md)
@@ -73,7 +74,7 @@ const PERF = {
 const threeDir = path.resolve( opt( 'three', path.join( here, '../..' ) ) );
 const chrome = opt( 'chrome', process.env.CHROME || undefined );
 const iwerDir = opt( 'iwer', process.env.IWER || null );
-const suites = opt( 'suites', 'perf3,gl,fix' ).split( ',' );
+const suites = opt( 'suites', 'perf3,gl,fix,webgl' ).split( ',' );
 const backends = opt( 'backends', 'webgpu,webgl' ).split( ',' );
 const modesOption = opt( 'modes', null );
 const onlyCase = opt( 'case', null );
@@ -164,7 +165,7 @@ try {
 
 		const modes = modesOption ? modesOption.split( ',' ) : SUITES[ suite ];
 
-		for ( const backend of backends ) {
+		for ( const backend of ( suite === 'webgl' ? [ 'webgl' ] : backends ) ) {
 
 			for ( const mode of modes ) {
 

@@ -485,7 +485,7 @@ class WebGLRenderer {
 			attributes = new WebGLAttributes( _gl );
 			bindingStates = new WebGLBindingStates( _gl, attributes );
 			geometries = new WebGLGeometries( _gl, attributes, info, bindingStates );
-			objects = new WebGLObjects( _gl, geometries, attributes, bindingStates, info );
+			objects = new WebGLObjects( _gl, geometries, attributes, textures, bindingStates, info );
 			morphtargets = new WebGLMorphtargets( _gl, capabilities, textures );
 			clipping = new WebGLClipping( properties );
 			programCache = new WebGLPrograms( _this, environments, extensions, capabilities, bindingStates, clipping );
@@ -1813,10 +1813,6 @@ class WebGLRenderer {
 
 					if ( xr.enabled && xr.isMultiview ) {
 
-						// a texture upload would split the multiview pass, so uploads wait for the end of the render
-
-						textures.setDeferTextureUploads( true );
-
 						renderScene( currentRenderList, scene, camera, camera.cameras[ 0 ].viewport );
 
 					} else {
@@ -1888,11 +1884,6 @@ class WebGLRenderer {
 			} else {
 
 				currentRenderState = null;
-
-				// upload the textures first used in a multiview pass; they are drawn from the next render on
-
-				textures.setDeferTextureUploads( false );
-				textures.runDeferredUploads();
 
 			}
 

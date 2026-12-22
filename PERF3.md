@@ -354,12 +354,25 @@ For IWSDK 1.x, which stays on `WebGLRenderer` (`onBeforeCompile`, `ShaderMateria
 Multiview: `new WebGLRenderer( { multiviewStereo: true } )` renders both eyes in one pass with `OCULUS_multiview`;
 `renderer.xr.isMultiview` tells whether the session does. Ported from super-three 0.185, with these fixes:
 
-- Textures first used during a multiview pass are uploaded after the outermost `render()` (super-three queued them and
-  never uploaded them; IWSDK 1.1+ works around it, and its hook still works).
+- No deferred texture uploads. super-three held back every texture upload of a multiview pass until after it, because
+  an upload in the pass once made Quest Browser drop the framebuffer (three PR #24048, 2022). So everything moved by a
+  texture was drawn one frame late: bones, `BatchedMesh` matrices and visibility, instance morphs, data textures of
+  custom shaders; and only with multiview, so not in IWER. Now `WebGLObjects.update()` uploads bone, batch and instance
+  morph textures before the pass, as it does vertex attributes, and any other texture is uploaded when it is first
+  needed, as in three: the same code with and without multiview. Quest 3, Quest Browser 157: uploads in the pass no
+  longer lose anything, and 50 of them per frame do not change the GPU time. IWSDK's workaround for super-three
+  (`deferred-texture-uploads.js`) finds no deferral and does nothing.
+- `BatchedMesh` uploads its draw list only when it changed (three: every frame, in the pass).
 - Transmission materials work (super-three: exception in `refreshTransmissionUniforms`, and the shader did not
   compile). The transmission pass is rendered once, with the camera that covers both views.
-- `BatchedMesh` draws (its shader did not compile with multiview), and its per-object culling with array cameras uses
-  the mesh's local frame (a bug in three).
+- `BatchedMesh` draws. super-three put `#extension GL_ANGLE_multi_draw` after the multiview layout qualifier, so the
+  shader did not compile and nothing was drawn (silently in IWSDK, which turns shader error checks off). `gl_DrawID`
+  itself works with multiview on Quest, so IWSDK's `SimpleBatchedMesh` is no longer needed for it. Its per-object culling
+  with array cameras also uses the mesh's local frame now (a bug in three).
+- Shader functions of the `common` chunk no longer have a parameter named `viewMatrix`, which multiview defines as a
+  macro: invalid GLSL that Quest Browser happens to accept. Custom shaders for multiview must not use the names
+  `viewMatrix`, `projectionMatrix`, `modelViewMatrix` and `normalMatrix` for parameters or variables either.
+- The `INVALID_ENUM: texParameter` warning at the start of every multiview session is gone.
 - Program variants (new in r187) are keyed by the number of views, so a material also drawn into a render target
   keeps its multiview program.
 
@@ -391,6 +404,9 @@ Moving an app from super-three 0.185:
   still build; no texture has that mapping anymore.
 
 ## Tests
+
+The `webgl` suite (`node test/iwsdk/run.js --suites webgl`) tests `WebGLRenderer`, including real multiview passes on the
+desktop: headless Chrome with SwiftShader has `OVR_multiview2`, and each view must match an ordinary render.
 
 - `npm run test-unit`: three's unit tests. With the patches they give the same results as on the three release
   (r187: two `EnvironmentNode` tests caught a refresh-plan bug before 0.187.0).

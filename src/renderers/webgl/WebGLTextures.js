@@ -20,9 +20,6 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 	const _tracked = new Set();
 	const _registry = new FinalizationRegistry( ( ref ) => _tracked.delete( ref ) );
 
-	let _deferredUploads = [];
-	let _deferTextureUploads = false;
-
 	// cordova iOS (as of 5.0) still uses UIWebView, which provides OffscreenCanvas,
 	// also OffscreenCanvas.getContext("webgl"), but not OffscreenCanvas.getContext("2d")!
 	// Some implementations may only implement OffscreenCanvas partially (e.g. lacking 2d).
@@ -635,11 +632,8 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 			} else {
 
-				if ( uploadTexture( textureProperties, texture, slot ) ) {
-
-					return;
-
-				}
+				uploadTexture( textureProperties, texture, slot );
+				return;
 
 			}
 
@@ -744,7 +738,9 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 		if ( textureType === _gl.TEXTURE_3D || textureType === _gl.TEXTURE_2D_ARRAY ) {
 
-			_gl.texParameteri( textureType, _gl.TEXTURE_WRAP_R, wrappingToGL[ texture.wrapR ] );
+			// the texture of a multiview render target is a plain Texture, without wrapR
+
+			_gl.texParameteri( textureType, _gl.TEXTURE_WRAP_R, wrappingToGL[ texture.wrapR || texture.wrapT ] );
 
 		}
 
@@ -966,46 +962,19 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 	}
 
-	function setDeferTextureUploads( deferFlag ) {
+	// Uploads a 2D data texture that changed, ahead of the draws that read it (see WebGLObjects).
 
-		_deferTextureUploads = deferFlag;
+	function updateDataTexture( texture ) {
 
-	}
+		if ( texture === null || texture.version === 0 ) return;
 
-	function runDeferredUploads() {
+		const textureProperties = properties.get( texture );
 
-		if ( _deferredUploads.length === 0 ) return;
-
-		const previousDeferSetting = _deferTextureUploads;
-		_deferTextureUploads = false;
-
-		for ( const upload of _deferredUploads ) {
-
-			uploadTexture( upload.textureProperties, upload.texture, upload.slot );
-			upload.texture.isPendingDeferredUpload = false;
-
-		}
-
-		_deferredUploads = [];
-
-		_deferTextureUploads = previousDeferSetting;
+		if ( textureProperties.__version !== texture.version ) uploadTexture( textureProperties, texture, 0 );
 
 	}
 
 	function uploadTexture( textureProperties, texture, slot ) {
-
-		if ( _deferTextureUploads ) {
-
-			if ( ! texture.isPendingDeferredUpload ) {
-
-				texture.isPendingDeferredUpload = true;
-				_deferredUploads.push( { textureProperties: textureProperties, texture: texture, slot: slot } );
-
-			}
-
-			return false;
-
-		}
 
 		let textureType = _gl.TEXTURE_2D;
 
@@ -1509,7 +1478,6 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 		}
 
 		textureProperties.__version = texture.version;
-		return true;
 
 	}
 
@@ -1795,7 +1763,7 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 
 			if ( renderTarget.isWebGLMultiviewRenderTarget === true ) {
 
-				state.texStorage3D( _gl.TEXTURE_2D_ARRAY, 0, glInternalFormat, renderTarget.width, renderTarget.height, renderTarget.numViews );
+				state.texStorage3D( _gl.TEXTURE_2D_ARRAY, 1, glInternalFormat, renderTarget.width, renderTarget.height, renderTarget.numViews );
 
 			} else if ( textureTarget === _gl.TEXTURE_3D || textureTarget === _gl.TEXTURE_2D_ARRAY ) {
 
@@ -2737,8 +2705,7 @@ function WebGLTextures( _gl, extensions, state, properties, capabilities, utils,
 	this.setupFrameBufferTexture = setupFrameBufferTexture;
 	this.useMultisampledRTT = useMultisampledRTT;
 	this.dispose = dispose;
-	this.runDeferredUploads = runDeferredUploads;
-	this.setDeferTextureUploads = setDeferTextureUploads;
+	this.updateDataTexture = updateDataTexture;
 
 }
 

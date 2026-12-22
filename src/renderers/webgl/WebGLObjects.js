@@ -1,4 +1,4 @@
-function WebGLObjects( gl, geometries, attributes, bindingStates, info ) {
+function WebGLObjects( gl, geometries, attributes, textures, bindingStates, info ) {
 
 	let updateMap = new WeakMap();
 
@@ -41,6 +41,15 @@ function WebGLObjects( gl, geometries, attributes, bindingStates, info ) {
 
 			}
 
+			textures.updateDataTexture( object.morphTexture );
+
+		}
+
+		if ( object.isBatchedMesh ) {
+
+			textures.updateDataTexture( object._matricesTexture );
+			textures.updateDataTexture( object._colorsTexture );
+
 		}
 
 		if ( object.isSkinnedMesh ) {
@@ -50,6 +59,13 @@ function WebGLObjects( gl, geometries, attributes, bindingStates, info ) {
 			if ( updateMap.get( skeleton ) !== frame ) {
 
 				skeleton.update();
+
+				// Per-object data goes to the GPU here, like the vertex attributes: before the render pass that draws it. An
+				// upload between the draws of a pass can make a tiled GPU split the pass.
+
+				if ( skeleton.boneTexture === null ) skeleton.computeBoneTexture();
+
+				textures.updateDataTexture( skeleton.boneTexture );
 
 				updateMap.set( skeleton, frame );
 

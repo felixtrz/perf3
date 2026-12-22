@@ -377,6 +377,14 @@ Perf groups (`renderer.iwsdkPerf.<group>`, `globalThis.__iwsdkPerf`):
 r187 also computes the DFG lookup once per fragment instead of twice per light, and changes direct lighting slightly
 (diffuse is reduced by the reflected part), so lit materials look slightly different from r185.
 
+Moving an app from super-three 0.185:
+
+- r187's `PMREMGenerator` makes cube render targets instead of a CubeUV atlas. The shader chunk
+  `cube_uv_reflection_fragment` is gone and `envmap_physical_pars_fragment` no longer calls `textureCubeUV()`:
+  code that includes or patches either has to be rewritten for a cube map.
+- three also removed the constant `CubeUVReflectionMapping`. perf3 keeps it, deprecated, so that apps that import it
+  still build; no texture has that mapping anymore.
+
 ## Tests
 
 - `npm run test-unit`: three's unit tests. With the patches they give the same results as on the three release

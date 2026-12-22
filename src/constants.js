@@ -524,6 +524,16 @@ export const CubeReflectionMapping = 301;
 export const CubeRefractionMapping = 302;
 
 /**
+ * The mapping of the CubeUV atlas that `PMREMGenerator` produced before r187. No texture has it anymore; kept so that
+ * apps that import it still build.
+ *
+ * @type {number}
+ * @constant
+ * @deprecated since r187
+ */
+export const CubeUVReflectionMapping = 306;
+
+/**
  * Reflection mapping for equirectangular textures.
  *
  * @type {number}

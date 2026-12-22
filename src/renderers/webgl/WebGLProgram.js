@@ -795,13 +795,14 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 
 		if ( numMultiviewViews > 0 ) {
 
-			// TODO: fix light transforms here?
+			// extension directives must come before the layout qualifier
 
-			prefixVertex = 	[
+			prefixVertex = [
 				'#extension GL_OVR_multiview : require',
+				customVertexExtensions,
 				'layout(num_views = ' + numMultiviewViews + ') in;',
 				'#define VIEW_ID gl_ViewID_OVR'
-			].join( '\n' ) + '\n' + prefixVertex;
+			].join( '\n' ) + '\n' + prefixVertex.replace( customVertexExtensions, '' );
 
 			prefixVertex = prefixVertex.replace(
 				[
@@ -825,6 +826,7 @@ function WebGLProgram( renderer, cacheKey, parameters, bindingStates ) {
 
 			prefixFragment = [
 				'#extension GL_OVR_multiview : require',
+				'#define USE_MULTIVIEW',
 				'#define VIEW_ID gl_ViewID_OVR'
 			].join( '\n' ) + '\n' + prefixFragment;
 

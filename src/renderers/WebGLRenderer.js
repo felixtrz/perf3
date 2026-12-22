@@ -1793,7 +1793,11 @@ class WebGLRenderer {
 
 					const cameras = camera.cameras;
 
-					if ( transmissiveObjects.length > 0 ) {
+					if ( transmissiveObjects.length > 0 && xr.enabled && xr.isMultiview ) {
+
+						renderTransmissionPass( opaqueObjects, transmissiveObjects, scene, camera );
+
+					} else if ( transmissiveObjects.length > 0 ) {
 
 						for ( let i = 0, l = cameras.length; i < l; i ++ ) {
 
@@ -2373,11 +2377,11 @@ class WebGLRenderer {
 
 		}
 
-		function getProgramVariant( material, scene, object, colorSpace, toneMapping ) {
+		function getProgramVariant( material, scene, object, colorSpace, toneMapping, numMultiviewViews ) {
 
 			const materialProperties = properties.get( material );
 
-			const programVariantKey = materialProperties.currentProgram.id + ',' + colorSpace + ',' + toneMapping;
+			const programVariantKey = materialProperties.currentProgram.id + ',' + colorSpace + ',' + toneMapping + ',' + numMultiviewViews;
 
 			let program = materialProperties.programVariants.get( programVariantKey );
 
@@ -2615,7 +2619,7 @@ class WebGLRenderer {
 
 			if ( needsProgramChange === true || needsProgramVariant === true ) {
 
-				program = ( needsProgramVariant === true ) ? getProgramVariant( material, scene, object, colorSpace, toneMapping ) : getProgram( material, scene, object );
+				program = ( needsProgramVariant === true ) ? getProgramVariant( material, scene, object, colorSpace, toneMapping, numMultiviewViews ) : getProgram( material, scene, object );
 
 				// notify the node builder that the program has changed so uniforms and update nodes can
 				// be cached and triggered.
@@ -2657,6 +2661,13 @@ class WebGLRenderer {
 				if ( program.numMultiviewViews > 0 ) {
 
 					multiview.updateCameraMatricesUniforms( camera, p_uniforms );
+
+					if ( p_uniforms.map.transmissionViewMatrix !== undefined ) {
+
+						p_uniforms.setValue( _gl, 'projectionMatrix', camera.projectionMatrix );
+						p_uniforms.setValue( _gl, 'transmissionViewMatrix', camera.matrixWorldInverse );
+
+					}
 
 				} else {
 

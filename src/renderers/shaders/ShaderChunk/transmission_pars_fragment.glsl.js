@@ -27,6 +27,17 @@ export default /* glsl */`
 	uniform mat4 modelMatrix;
 	uniform mat4 projectionMatrix;
 
+	#ifdef USE_MULTIVIEW
+
+		// the transmission pass is rendered once, with the camera that covers both views
+		uniform mat4 transmissionViewMatrix;
+
+	#else
+
+		#define transmissionViewMatrix viewMatrix
+
+	#endif
+
 	varying vec3 vWorldPosition;
 
 	// Mipped Bicubic Texture Filtering by N8
@@ -169,7 +180,7 @@ export default /* glsl */`
 
 	vec4 getIBLVolumeRefraction( const in vec3 n, const in vec3 v, const in float roughness, const in vec3 diffuseColor,
 		const in vec3 specularColor, const in float specularF90, const in vec3 position, const in mat4 modelMatrix,
-		const in mat4 viewMatrix, const in mat4 projMatrix, const in float dispersion, const in float ior, const in float thickness,
+		const in mat4 viewMat, const in mat4 projMatrix, const in float dispersion, const in float ior, const in float thickness,
 		const in vec3 attenuationColor, const in float attenuationDistance ) {
 
 		vec4 transmittedLight;
@@ -186,7 +197,7 @@ export default /* glsl */`
 				vec3 refractedRayExit = position + transmissionRay;
 
 				// Project refracted vector on the framebuffer, while mapping to normalized device coordinates.
-				vec4 ndcPos = projMatrix * viewMatrix * vec4( refractedRayExit, 1.0 );
+				vec4 ndcPos = projMatrix * viewMat * vec4( refractedRayExit, 1.0 );
 				vec2 refractionCoords = ndcPos.xy / ndcPos.w;
 				refractionCoords += 1.0;
 				refractionCoords /= 2.0;
@@ -208,7 +219,7 @@ export default /* glsl */`
 			vec3 refractedRayExit = position + transmissionRay;
 
 			// Project refracted vector on the framebuffer, while mapping to normalized device coordinates.
-			vec4 ndcPos = projMatrix * viewMatrix * vec4( refractedRayExit, 1.0 );
+			vec4 ndcPos = projMatrix * viewMat * vec4( refractedRayExit, 1.0 );
 			vec2 refractionCoords = ndcPos.xy / ndcPos.w;
 			refractionCoords += 1.0;
 			refractionCoords /= 2.0;

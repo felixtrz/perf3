@@ -1622,7 +1622,7 @@ class BatchedMesh extends Mesh {
 
 			if ( camera.isArrayCamera ) {
 
-				frustum.setFromArrayCamera( camera );
+				frustum.setFromArrayCamera( camera, this.matrixWorld );
 
 			} else {
 

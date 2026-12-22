@@ -50,9 +50,10 @@ class FrustumArray {
 	 * Computes and caches a frustum for each camera of the given array camera.
 	 *
 	 * @param {ArrayCamera} cameraArray - The array camera whose sub-cameras define the frustums.
+	 * @param {?Matrix4} [matrixWorld=null] - The world matrix of the local frame to set the frustums in; world space if `null`.
 	 * @return {FrustumArray} A reference to this frustum array.
 	 */
-	setFromArrayCamera( cameraArray ) {
+	setFromArrayCamera( cameraArray, matrixWorld = null ) {
 
 		const cameras = cameraArray.cameras;
 		const frustums = this._frustums;
@@ -62,6 +63,8 @@ class FrustumArray {
 			const camera = cameras[ i ];
 
 			_projScreenMatrix.multiplyMatrices( camera.projectionMatrix, camera.matrixWorldInverse );
+
+			if ( matrixWorld !== null ) _projScreenMatrix.multiply( matrixWorld );
 
 			if ( frustums[ i ] === undefined ) frustums[ i ] = new Frustum();
 

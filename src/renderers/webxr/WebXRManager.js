@@ -5,6 +5,7 @@ import { Vector2 } from '../../math/Vector2.js';
 import { Vector4 } from '../../math/Vector4.js';
 import { RAD2DEG } from '../../math/MathUtils.js';
 import { WebGLAnimation } from '../webgl/WebGLAnimation.js';
+import { WebGLMultiviewRenderTarget } from '../WebGLMultiviewRenderTarget.js';
 import { WebGLRenderTarget } from '../WebGLRenderTarget.js';
 import { WebXRController } from './WebXRController.js';
 import { DepthTexture } from '../../textures/DepthTexture.js';
@@ -29,8 +30,10 @@ class WebXRManager extends EventDispatcher {
 	 *
 	 * @param {WebGLRenderer} renderer - The renderer.
 	 * @param {WebGL2RenderingContext} gl - The rendering context.
+	 * @param {WebGLExtensions} extensions - The WebGL extensions helper.
+	 * @param {boolean} [useMultiview=false] - Whether to render both eyes in one pass when `OCULUS_multiview` is available.
 	 */
-	constructor( renderer, gl ) {
+	constructor( renderer, gl, extensions, useMultiview = false ) {
 
 		super();
 
@@ -110,6 +113,15 @@ class WebXRManager extends EventDispatcher {
 		 * @default false
 		 */
 		this.isPresenting = false;
+
+		/**
+		 * Whether the current or last XR session renders both eyes in one multiview pass.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default false
+		 */
+		this.isMultiview = false;
 
 		/**
 		 * Returns a group representing the `target ray` space of the XR controller.
@@ -243,7 +255,9 @@ class WebXRManager extends EventDispatcher {
 
 			}
 
-			// restore framebuffer/rendering state
+			// restore framebuffer/rendering state; setRenderTarget( null ) selects the XR target while presenting
+
+			scope.isPresenting = false;
 
 			renderer.setRenderTarget( initialRenderTarget );
 
@@ -256,8 +270,6 @@ class WebXRManager extends EventDispatcher {
 			//
 
 			animation.stop();
-
-			scope.isPresenting = false;
 
 			renderer.setPixelRatio( currentPixelRatio );
 			renderer.setSize( currentSize.width, currentSize.height, false );
@@ -387,6 +399,17 @@ class WebXRManager extends EventDispatcher {
 		};
 
 		/**
+		 * Returns the render target of the current XR session.
+		 *
+		 * @return {?WebGLRenderTarget} The render target. Returns `null` when used outside a XR session.
+		 */
+		this.getRenderTarget = function () {
+
+			return newRenderTarget;
+
+		};
+
+		/**
 		 * Returns the current XR session.
 		 *
 		 * @return {?XRSession} The XR session. Returns `null` when used outside a XR session.
@@ -484,11 +507,15 @@ class WebXRManager extends EventDispatcher {
 
 					}
 
+					scope.isMultiview = useMultiview === true && extensions.has( 'OCULUS_multiview' );
+
 					const projectionlayerInit = {
 						colorFormat: gl.RGBA8,
 						depthFormat: glDepthFormat,
 						scaleFactor: framebufferScaleFactor
 					};
+
+					if ( scope.isMultiview ) projectionlayerInit.textureType = 'texture-array';
 
 					glBinding = this.getBinding();
 
@@ -499,21 +526,22 @@ class WebXRManager extends EventDispatcher {
 					renderer.setPixelRatio( 1 );
 					renderer.setSize( glProjLayer.textureWidth, glProjLayer.textureHeight, false );
 
-					newRenderTarget = new WebGLRenderTarget(
-						glProjLayer.textureWidth,
-						glProjLayer.textureHeight,
-						{
-							format: RGBAFormat,
-							type: UnsignedByteType,
-							depthTexture: new DepthTexture( glProjLayer.textureWidth, glProjLayer.textureHeight, depthType, undefined, undefined, undefined, undefined, undefined, undefined, depthFormat ),
-							stencilBuffer: attributes.stencil,
-							colorSpace: renderer.outputColorSpace,
-							samples: attributes.antialias ? 4 : 0,
-							resolveDepthBuffer: ( glProjLayer.ignoreDepthValues === false ),
-							resolveStencilBuffer: ( glProjLayer.ignoreDepthValues === false ),
-							storeMultisampledDepthBuffer: ( glProjLayer.ignoreDepthValues === false ),
-							storeMultisampledStencilBuffer: ( glProjLayer.ignoreDepthValues === false )
-						} );
+					const renderTargetOptions = {
+						format: RGBAFormat,
+						type: UnsignedByteType,
+						depthTexture: new DepthTexture( glProjLayer.textureWidth, glProjLayer.textureHeight, depthType, undefined, undefined, undefined, undefined, undefined, undefined, depthFormat ),
+						stencilBuffer: attributes.stencil,
+						colorSpace: renderer.outputColorSpace,
+						samples: attributes.antialias ? 4 : 0,
+						resolveDepthBuffer: ( glProjLayer.ignoreDepthValues === false ),
+						resolveStencilBuffer: ( glProjLayer.ignoreDepthValues === false ),
+						storeMultisampledDepthBuffer: ( glProjLayer.ignoreDepthValues === false ),
+						storeMultisampledStencilBuffer: ( glProjLayer.ignoreDepthValues === false )
+					};
+
+					newRenderTarget = scope.isMultiview
+						? new WebGLMultiviewRenderTarget( glProjLayer.textureWidth, glProjLayer.textureHeight, 2, renderTargetOptions )
+						: new WebGLRenderTarget( glProjLayer.textureWidth, glProjLayer.textureHeight, renderTargetOptions );
 
 				}
 

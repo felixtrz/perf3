@@ -36,6 +36,7 @@ import { WebGLExtensions } from './webgl/WebGLExtensions.js';
 import { WebGLGeometries } from './webgl/WebGLGeometries.js';
 import { WebGLIndexedBufferRenderer } from './webgl/WebGLIndexedBufferRenderer.js';
 import { WebGLInfo } from './webgl/WebGLInfo.js';
+import { WebGLKick } from './webgl/WebGLKick.js';
 import { WebGLMorphtargets } from './webgl/WebGLMorphtargets.js';
 import { WebGLMultiview } from './webgl/WebGLMultiview.js';
 import { WebGLObjects } from './webgl/WebGLObjects.js';
@@ -95,6 +96,19 @@ class WebGLRenderer {
 		 * @default true
 		 */
 		this.isWebGLRenderer = true;
+
+		/**
+		 * Switches of the fork's perf groups, read from `globalThis.__iwsdkPerf` (`false` turns all off): `glKick`,
+		 * `mvMatrices`, `lightFlags`. A group is on unless it is `false`; `glKick` is on by default only in immersive
+		 * sessions of Quest Browser, `true` turns it on everywhere.
+		 *
+		 * @type {Object}
+		 */
+		this.iwsdkPerf = globalThis.__iwsdkPerf === false
+			? { glKick: false, mvMatrices: false, lightFlags: false }
+			: Object.assign( {}, globalThis.__iwsdkPerf );
+
+		const _kickByDefault = typeof navigator !== 'undefined' && /OculusBrowser/.test( navigator.userAgent ) && globalThis.__iwn === undefined;
 
 		let _alpha;
 
@@ -381,7 +395,7 @@ class WebGLRenderer {
 
 		let extensions, capabilities, state, info;
 		let properties, textures, environments, attributes, geometries, objects;
-		let programCache, materials, renderLists, renderStates, clipping, shadowMap, multiview;
+		let programCache, materials, renderLists, renderStates, clipping, shadowMap, multiview, kick;
 
 		let background, morphtargets, bufferRenderer, indexedBufferRenderer;
 
@@ -479,7 +493,8 @@ class WebGLRenderer {
 			renderLists = new WebGLRenderLists();
 			renderStates = new WebGLRenderStates( extensions );
 			background = new WebGLBackground( _this, environments, state, objects, _alpha, premultipliedAlpha );
-			multiview = new WebGLMultiview( _this, extensions, _gl );
+			multiview = new WebGLMultiview( _gl, _this.iwsdkPerf );
+			kick = new WebGLKick( _gl );
 			shadowMap = new WebGLShadowMap( _this, objects, capabilities );
 			uniformsGroups = new WebGLUniformsGroups( _gl, info, capabilities, state );
 
@@ -1104,6 +1119,7 @@ class WebGLRenderer {
 			geometries.dispose();
 			bindingStates.dispose();
 			uniformsGroups.dispose();
+			kick.dispose();
 			programCache.dispose();
 
 			xr.dispose();
@@ -1357,6 +1373,12 @@ class WebGLRenderer {
 				renderer.render( drawStart, drawCount );
 
 			}
+
+			// IWSDK perf (glKick)
+
+			const glKick = _this.iwsdkPerf.glKick;
+
+			if ( glKick !== false && ( glKick === true || ( _kickByDefault && xr.isPresenting ) ) ) kick.update( program.program );
 
 		};
 
@@ -2634,8 +2656,7 @@ class WebGLRenderer {
 
 				if ( program.numMultiviewViews > 0 ) {
 
-					multiview.updateCameraProjectionMatricesUniform( camera, p_uniforms );
-					multiview.updateCameraViewMatricesUniform( camera, p_uniforms );
+					multiview.updateCameraMatricesUniforms( camera, p_uniforms );
 
 				} else {
 
@@ -2907,6 +2928,10 @@ class WebGLRenderer {
 		// If uniforms are marked as clean, they don't need to be loaded to the GPU.
 
 		function markUniformsLightsNeedsUpdate( uniforms, value ) {
+
+			// the flags are only written here, all with the same value
+
+			if ( _this.iwsdkPerf.lightFlags !== false && uniforms.ambientLightColor.needsUpdate === value ) return;
 
 			uniforms.ambientLightColor.needsUpdate = value;
 			uniforms.lightProbe.needsUpdate = value;
